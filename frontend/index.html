@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BioAccess | Dashboard</title>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>BioAccess</h1>
+    <span id="api-status" class="badge badge--unknown">API: verificando...</span>
+  </header>
+
+  <main class="layout">
+    <!-- TODO(iteracion-3): modulo de enrolamiento (US-03 Escenario 1) -->
+    <section class="card" id="enrollment">
+      <h2>Enrolamiento</h2>
+      <p class="muted">Formulario de matricula pendiente.</p>
+    </section>
+
+    <!-- TODO(iteracion-3): auditoria en tiempo real (US-03 Escenario 2) -->
+    <section class="card" id="audit">
+      <h2>Auditoria de accesos</h2>
+      <p class="muted">Tabla de eventos pendiente.</p>
+    </section>
+  </main>
+
+  <script src="js/config.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

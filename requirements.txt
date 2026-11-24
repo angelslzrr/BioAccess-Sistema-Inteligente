@@ -1,0 +1,33 @@
+# =============================================================
+# BioAccess - Dependencias (CPU only, sin GPU, sin CUDA)
+# Python recomendado: 3.10 - 3.12 (MediaPipe aun no publica
+# ruedas estables para todas las versiones nuevas de Python).
+# =============================================================
+
+# --- Configuracion -------------------------------------------
+pydantic-settings>=2.2,<3.0
+python-dotenv>=1.0
+
+# --- Vision artificial (CPU) ---------------------------------
+numpy>=1.26
+# Se usa la variante "contrib" porque MediaPipe depende de ella;
+# instalar tambien "opencv-python" provoca conflictos de cv2.
+opencv-contrib-python>=4.9
+mediapipe>=0.10.14; python_version < "3.13"
+
+# --- IoT (Arduino Uno via USB Serial) ------------------------
+pyserial>=3.5
+
+# --- Persistencia --------------------------------------------
+pymongo>=4.6,<5.0
+
+# --- API / Dashboard -----------------------------------------
+fastapi>=0.110
+uvicorn>=0.29
+python-multipart>=0.0.9
+
+# --- Calidad y pruebas ---------------------------------------
+pytest>=8.0
+httpx>=0.27
+mongomock>=4.1
+flake8>=7.0

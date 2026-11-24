@@ -1,0 +1,15 @@
+[project]
+name = "bioaccess"
+version = "0.1.0"
+description = "Sistema inteligente de control de acceso y asistencia con Face-ID, antispoofing e IoT (Arduino Uno)."
+requires-python = ">=3.10"
+readme = "README.md"
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra --strict-markers"
+markers = [
+    "integration: pruebas que requieren servicios externos (MongoDB real, Arduino)",
+]

@@ -1,0 +1,49 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# --- Entornos virtuales ---
+venv/
+.venv/
+env/
+
+# --- Secretos ---
+.env
+!.env.example
+
+# --- Pruebas / cobertura ---
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+
+# --- Datos biometricos (NUNCA versionar) ---
+data/
+datasets/
+golden_dataset/
+*.npy
+*.jpg
+*.jpeg
+*.png
+!frontend/**/*.png
+
+# --- Modelos descargados ---
+models/*.task
+models/*.tflite
+
+# --- Logs ---
+*.log
+logs/
+
+# --- IDE / SO ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# --- Arduino ---
+arduino/**/build/
