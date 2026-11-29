@@ -100,7 +100,9 @@ class EventBus:
         return futures
 
     @staticmethod
-    def _safe_notify(observer: AccessEventObserver, event: AccessEvent) -> None:
+    def _safe_notify(
+        observer: AccessEventObserver, event: AccessEvent
+    ) -> None:
         """Aisla fallos: un observador roto no afecta a los demas."""
         try:
             observer.on_access_event(event)

@@ -10,12 +10,13 @@ import threading
 from collections.abc import Sequence
 
 from src.vision.interfaces import (
+    EncodingError,
     FaceDetectorStrategy,
     FaceEncoderStrategy,
     LivenessStrategy,
 )
 from src.vision.matcher import EmbeddingMatcher
-from src.vision.models import Frame, GalleryEntry, VisionResult
+from src.vision.models import Frame, GalleryEntry, MatchResult, VisionResult
 
 
 class VisionPipeline:
@@ -87,7 +88,15 @@ class VisionPipeline:
         if encoder is None or matcher is None:
             return VisionResult(face=face, liveness=liveness_result)
 
-        embedding = encoder.encode(frame, face)
+        try:
+            embedding = encoder.encode(frame, face)
+        except EncodingError:
+            # Sin embedding fiable: nunca se autoriza (minimiza FP).
+            return VisionResult(
+                face=face,
+                liveness=liveness_result,
+                match=MatchResult(is_match=False, similarity=0.0),
+            )
         match = matcher.match(embedding, gallery)
         return VisionResult(face=face, liveness=liveness_result, match=match)
 
@@ -99,3 +108,5 @@ class VisionPipeline:
     def close(self) -> None:
         self._detector.close()
         self._liveness.close()
+        if self._encoder is not None:
+            self._encoder.close()

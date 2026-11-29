@@ -10,8 +10,12 @@ Flujo por frame (camino sincrono < 1000 ms)::
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
 
 from src.core.event_bus import EventBus
 from src.core.events import AccessEvent, AccessStatus
@@ -19,6 +23,43 @@ from src.vision.models import Frame, VisionResult
 from src.vision.pipeline import VisionPipeline
 
 logger = logging.getLogger(__name__)
+
+CAPTURE_WIDTH = 640
+CAPTURE_HEIGHT = 480
+
+
+@dataclass(frozen=True, slots=True)
+class FrameReport:
+    """Detalle de un frame procesado (para overlays y metricas)."""
+
+    result: VisionResult
+    latency_ms: float
+    event: AccessEvent | None = None
+
+
+FrameCallback = Callable[[Frame, FrameReport], bool]
+"""Se invoca por frame; devolver ``True`` detiene el motor."""
+
+
+def open_camera(camera_index: int = 0) -> Any:
+    """Abre la webcam a 640x480 (menos pixeles = menos latencia en CPU).
+
+    En Windows se prueba primero DirectShow, que abre mucho mas rapido
+    que el backend por defecto (MSMF).
+    """
+    import cv2  # import diferido
+
+    backends = [cv2.CAP_ANY]
+    if sys.platform == "win32":
+        backends.insert(0, cv2.CAP_DSHOW)
+    for backend in backends:
+        capture = cv2.VideoCapture(camera_index, backend)
+        if capture.isOpened():
+            capture.set(cv2.CAP_PROP_FRAME_WIDTH, CAPTURE_WIDTH)
+            capture.set(cv2.CAP_PROP_FRAME_HEIGHT, CAPTURE_HEIGHT)
+            return capture
+        capture.release()
+    raise RuntimeError(f"No se pudo abrir la camara {camera_index}")
 
 
 class AccessDecisionPolicy:
@@ -83,15 +124,20 @@ class AccessEngine:
         self._stop = threading.Event()
 
     def process_frame(self, frame: Frame) -> AccessEvent | None:
+        return self.process_frame_report(frame).event
+
+    def process_frame_report(self, frame: Frame) -> FrameReport:
+        """Como :meth:`process_frame` pero con el detalle del frame."""
         started = time.perf_counter()
         result = self._pipeline.process(frame)
-        latency_ms = (time.perf_counter() - started) * 1000.0
-        event = self._policy.decide(result, latency_ms)
+        pipeline_ms = (time.perf_counter() - started) * 1000.0
+        event = self._policy.decide(result, pipeline_ms)
         if event is None or self._in_cooldown(event):
-            return None
+            return FrameReport(result, pipeline_ms, None)
         self._pipeline.reset_liveness()
-        self._bus.publish(event)
-        return event
+        self._bus.publish(event)  # incluye el camino SYNC (Arduino)
+        total_ms = (time.perf_counter() - started) * 1000.0
+        return FrameReport(result, total_ms, event)
 
     def _in_cooldown(self, event: AccessEvent) -> bool:
         """Evita publicar el mismo resultado en cada frame."""
@@ -102,17 +148,15 @@ class AccessEngine:
         self._last_key, self._last_time = key, now
         return False
 
-    def run(self, camera_index: int = 0) -> None:
-        """Captura frames hasta que se llame a :meth:`stop`.
-
-        TODO(iteracion-2): overlay de depuracion con ``cv2.imshow`` y
-        medicion de FPS.
+    def run(
+        self,
+        camera_index: int = 0,
+        on_frame: FrameCallback | None = None,
+    ) -> None:
+        """Captura frames hasta :meth:`stop` o hasta que ``on_frame``
+        devuelva ``True`` (p. ej. el usuario cierra la ventana).
         """
-        import cv2  # import diferido
-
-        capture = cv2.VideoCapture(camera_index)
-        if not capture.isOpened():
-            raise RuntimeError(f"No se pudo abrir la camara {camera_index}")
+        capture = open_camera(camera_index)
         logger.info(
             "Motor iniciado (detector=%s, vitalidad=%s).",
             self._pipeline.detector_name,
@@ -123,8 +167,11 @@ class AccessEngine:
                 ok, frame = capture.read()
                 if not ok:
                     logger.warning("Frame no disponible.")
+                    time.sleep(0.01)
                     continue
-                self.process_frame(frame)
+                report = self.process_frame_report(frame)
+                if on_frame is not None and on_frame(frame, report):
+                    break
         finally:
             capture.release()
             self._pipeline.close()

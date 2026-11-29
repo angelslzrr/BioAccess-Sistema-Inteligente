@@ -1,16 +1,20 @@
-"""Punto de entrada del motor de acceso.
+﻿"""Punto de entrada del motor de acceso.
 
 Uso::
 
     python -m src.main --simulate   # demo sin camara (Observer + IoT)
-    python -m src.main              # camara real (iteracion 2)
+    python -m src.main              # camara real, sin ventana
+    python -m src.main --camera --mock-iot   # ventana de prueba
+    python -m src.main --enroll "Nombre Apellido"   # enrolar rostro
 """
 
 from __future__ import annotations
 
 import argparse
 import logging
+import re
 import time
+from typing import TYPE_CHECKING
 
 from src.config import Settings, get_settings
 from src.core.event_bus import EventBus
@@ -21,6 +25,9 @@ from src.core.subscribers import (
     MongoAccessLogObserver,
 )
 from src.iot.serial_controller import SerialController
+
+if TYPE_CHECKING:
+    from src.vision.pipeline import VisionPipeline
 
 logger = logging.getLogger("bioaccess")
 
@@ -64,38 +71,119 @@ def run_simulation(settings: Settings, persist: bool) -> None:
     SerialController().disconnect()
 
 
-def run_camera(settings: Settings) -> None:
-    """Arranca el motor con camara real.
-
-    TODO(iteracion-2): inyectar un ``FaceEncoderStrategy`` concreto y
-    cargar la galeria desde ``UserRepository.get_gallery()``.
-    """
-    from src.core.engine import AccessEngine
+def build_pipeline(
+    settings: Settings,
+    detector: str | None = None,
+    liveness: str | None = None,
+) -> VisionPipeline:
+    """Composition root de vision: Strategy + galeria local."""
+    from src.vision.gallery_store import LocalGalleryStore
     from src.vision.matcher import EmbeddingMatcher
     from src.vision.pipeline import VisionPipeline
     from src.vision.registry import (
         detector_registry,
+        encoder_registry,
         liveness_registry,
         load_builtin_strategies,
     )
+    from src.vision.similarity import create_metric
 
     load_builtin_strategies()
     pipeline = VisionPipeline(
-        detector=detector_registry.create(settings.face_detector),
-        liveness=liveness_registry.create(settings.liveness_strategy),
-        matcher=EmbeddingMatcher(settings.match_threshold),
+        detector=detector_registry.create(detector or settings.face_detector),
+        liveness=liveness_registry.create(
+            liveness or settings.liveness_strategy
+        ),
+        encoder=encoder_registry.create(settings.face_encoder),
+        matcher=EmbeddingMatcher(
+            settings.match_threshold,
+            create_metric(settings.similarity_metric),
+        ),
     )
-    with build_event_bus(settings) as bus:
+    gallery = LocalGalleryStore(settings.gallery_path).load()
+    if not gallery:
+        logger.warning(
+            "Galeria vacia (%s): todos seran DENIED. Enrole con "
+            "--enroll \"Nombre\".",
+            settings.gallery_path,
+        )
+    pipeline.load_gallery(gallery)
+    return pipeline
+
+
+def run_camera(
+    settings: Settings,
+    preview: bool = False,
+    persist: bool = True,
+    detector: str | None = None,
+    liveness: str | None = None,
+) -> None:
+    """Arranca el motor con camara real (con o sin ventana OpenCV)."""
+    from src.core.engine import AccessEngine
+    from src.vision.mediapipe_runtime import release_analyzer
+
+    pipeline = build_pipeline(settings, detector, liveness)
+    window = None
+    if preview:
+        from src.ui.preview import CameraPreview
+
+        window = CameraPreview()
+    with build_event_bus(settings, persist=persist) as bus:
         engine = AccessEngine(
             pipeline, bus, cooldown_seconds=settings.event_cooldown_seconds
         )
         try:
-            engine.run(settings.camera_index)
+            engine.run(settings.camera_index, on_frame=window)
         except KeyboardInterrupt:
             engine.stop()
+        finally:
+            if window is not None:
+                window.close()
+            release_analyzer()
+    SerialController().disconnect()
 
 
-def main() -> None:
+def run_enroll(
+    settings: Settings,
+    full_name: str,
+    samples: int,
+    detector: str | None = None,
+) -> None:
+    """Captura embeddings de una persona y los guarda en la galeria."""
+    from src.ui.enroll import capture_embeddings
+    from src.vision.gallery_store import LocalGalleryStore
+    from src.vision.mediapipe_runtime import release_analyzer
+    from src.vision.registry import (
+        detector_registry,
+        encoder_registry,
+        load_builtin_strategies,
+    )
+
+    load_builtin_strategies()
+    face_detector = detector_registry.create(
+        detector or settings.face_detector
+    )
+    encoder = encoder_registry.create(settings.face_encoder)
+    try:
+        embeddings = capture_embeddings(
+            face_detector, encoder, settings.camera_index, samples
+        )
+    finally:
+        face_detector.close()
+        release_analyzer()
+    if not embeddings:
+        logger.warning("Enrolamiento cancelado; no se guardo nada.")
+        return
+    slug = re.sub(r"[^a-z0-9]+", "-", full_name.lower()).strip("-")
+    store = LocalGalleryStore(settings.gallery_path)
+    total = store.add_samples(f"local-{slug}", full_name, embeddings)
+    logger.info(
+        "Guardadas %d muestras de '%s' en %s (total galeria: %d).",
+        len(embeddings), full_name, store.path, total,
+    )
+
+
+def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Motor BioAccess")
     parser.add_argument(
         "--simulate",
@@ -103,21 +191,71 @@ def main() -> None:
         help="Publica eventos de prueba sin usar la camara.",
     )
     parser.add_argument(
+        "--camera",
+        action="store_true",
+        help="Prueba con webcam y ventana OpenCV (no persiste en MongoDB).",
+    )
+    parser.add_argument(
+        "--mock-iot",
+        action="store_true",
+        help="Fuerza el Arduino simulado (sin puerto COM).",
+    )
+    parser.add_argument(
+        "--enroll",
+        metavar="NOMBRE",
+        help="Enrola un rostro con la camara y sale.",
+    )
+    parser.add_argument(
+        "--samples",
+        type=int,
+        default=5,
+        help="Muestras a capturar con --enroll (por defecto 5).",
+    )
+    parser.add_argument(
+        "--detector",
+        help="Estrategia de deteccion: mediapipe | haar.",
+    )
+    parser.add_argument(
+        "--liveness",
+        help="Estrategia de vitalidad: blink | three_fingers | "
+        "blink_then_fingers.",
+    )
+    parser.add_argument(
         "--no-db",
         action="store_true",
         help="No registrar eventos en MongoDB.",
     )
-    args = parser.parse_args()
+    return parser.parse_args()
 
+
+def main() -> None:
+    args = parse_args()
     settings = get_settings()
+    if args.mock_iot:
+        settings = settings.model_copy(update={"serial_mock": True})
     logging.basicConfig(
         level=settings.log_level.upper(),
         format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
     )
     if args.simulate:
         run_simulation(settings, persist=not args.no_db)
+    elif args.enroll:
+        run_enroll(settings, args.enroll, args.samples, args.detector)
+    elif args.camera:
+        run_camera(
+            settings,
+            preview=True,
+            persist=False,
+            detector=args.detector,
+            liveness=args.liveness,
+        )
     else:
-        run_camera(settings)
+        run_camera(
+            settings,
+            persist=not args.no_db,
+            detector=args.detector,
+            liveness=args.liveness,
+        )
 
 
 if __name__ == "__main__":

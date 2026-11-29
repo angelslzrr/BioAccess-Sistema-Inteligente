@@ -18,6 +18,10 @@ from src.vision.models import (
 )
 
 
+class EncodingError(RuntimeError):
+    """No se pudo generar el embedding (p. ej. sin landmarks)."""
+
+
 class FaceDetectorStrategy(ABC):
     """Estrategia de deteccion facial (Haar, HOG, MediaPipe...)."""
 
@@ -63,7 +67,13 @@ class FaceEncoderStrategy(ABC):
 
     @abstractmethod
     def encode(self, frame: Frame, face: FaceDetection) -> Embedding:
-        """Normaliza iluminacion, alinea y vectoriza el rostro."""
+        """Normaliza iluminacion, alinea y vectoriza el rostro.
+
+        Lanza :class:`EncodingError` si no es posible alinear el rostro.
+        """
+
+    def close(self) -> None:
+        """Libera recursos nativos."""
 
 
 class SimilarityMetric(ABC):

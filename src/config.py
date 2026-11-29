@@ -29,7 +29,12 @@ class Settings(BaseSettings):
     camera_index: int = 0
     face_detector: str = "haar"
     liveness_strategy: str = "blink"
-    match_threshold: float = Field(default=0.85, ge=0.0, le=1.0)
+    face_encoder: str = "sface"
+    similarity_metric: str = "cosine"
+    # Coseno re-escalado a [0, 1]: 0.75 equivale a coseno 0.50. Calibrar
+    # con el Golden Dataset (subir para menos falsos positivos).
+    match_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
+    gallery_path: str = "data/gallery.json"
     event_cooldown_seconds: float = Field(default=3.0, ge=0.0)
 
     # --- IoT / Arduino ---

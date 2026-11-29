@@ -11,11 +11,17 @@ por debajo del umbral durante algunos frames al parpadear.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 
 import numpy as np
 
 from src.vision.interfaces import LivenessStrategy
+from src.vision.mediapipe_runtime import (
+    LEFT_EYE_IDX,
+    RIGHT_EYE_IDX,
+    get_analyzer,
+)
 from src.vision.models import FaceDetection, Frame, LivenessResult, Point
 from src.vision.registry import liveness_registry
 
@@ -63,9 +69,9 @@ class BlinkCounter:
 class BlinkLivenessStrategy(LivenessStrategy):
     """Aprueba la vitalidad tras detectar ``required_blinks`` parpadeos.
 
-    TODO(iteracion-2): obtener los 6 landmarks de cada ojo con
-    MediaPipe Face Mesh (indices 33,160,158,133,153,144 y
-    362,385,387,263,373,380) y alimentar :meth:`update_with_eyes`.
+    Los 6 landmarks de cada ojo salen de MediaPipe Face Mesh. Si no se
+    detecta ningun parpadeo dentro de ``timeout_s`` el resultado pasa a
+    ser concluyente y negativo (foto impresa o pantalla estatica).
     """
 
     name = "blink"
@@ -75,9 +81,15 @@ class BlinkLivenessStrategy(LivenessStrategy):
         required_blinks: int = 1,
         ear_threshold: float = 0.21,
         consecutive_frames: int = 2,
+        timeout_s: float = 5.0,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._required_blinks = required_blinks
         self._counter = BlinkCounter(ear_threshold, consecutive_frames)
+        self._timeout_s = timeout_s
+        self._clock = clock
+        self._started: float | None = None
+        self.last_ear: float | None = None
 
     def update_with_eyes(
         self,
@@ -86,6 +98,7 @@ class BlinkLivenessStrategy(LivenessStrategy):
     ) -> LivenessResult:
         """Logica matematica ya testeable sin camara."""
         ear = (eye_aspect_ratio(left_eye) + eye_aspect_ratio(right_eye)) / 2
+        self.last_ear = ear
         blinks = self._counter.update(ear)
         is_live = blinks >= self._required_blinks
         return LivenessResult(
@@ -97,9 +110,32 @@ class BlinkLivenessStrategy(LivenessStrategy):
         )
 
     def evaluate(self, frame: Frame, face: FaceDetection) -> LivenessResult:
-        raise NotImplementedError(
-            "Extraccion de landmarks (Face Mesh) pendiente: iteracion 2."
+        now = self._clock()
+        if self._started is None:
+            self._started = now
+        mesh = get_analyzer().face_mesh(frame)
+        if mesh is None:
+            result = LivenessResult(
+                is_live=False,
+                score=0.0,
+                strategy=self.name,
+                reason="Ojos no visibles",
+                is_conclusive=False,
+            )
+        else:
+            result = self.update_with_eyes(
+                mesh[list(LEFT_EYE_IDX)], mesh[list(RIGHT_EYE_IDX)]
+            )
+        if result.is_live or now - self._started < self._timeout_s:
+            return result
+        return LivenessResult(
+            is_live=False,
+            score=result.score,
+            strategy=self.name,
+            reason="Sin parpadeo (posible foto)",
+            is_conclusive=True,
         )
 
     def reset(self) -> None:
         self._counter.reset()
+        self._started = None

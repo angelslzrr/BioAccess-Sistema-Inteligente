@@ -9,7 +9,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, Generic, TypeVar
 
-from src.vision.interfaces import FaceDetectorStrategy, LivenessStrategy
+from src.vision.interfaces import (
+    FaceDetectorStrategy,
+    FaceEncoderStrategy,
+    LivenessStrategy,
+)
 
 T = TypeVar("T")
 
@@ -53,8 +57,11 @@ detector_registry: StrategyRegistry[FaceDetectorStrategy] = (
 liveness_registry: StrategyRegistry[LivenessStrategy] = (
     StrategyRegistry("Estrategia de vitalidad")
 )
+encoder_registry: StrategyRegistry[FaceEncoderStrategy] = (
+    StrategyRegistry("Encoder facial")
+)
 
 
 def load_builtin_strategies() -> None:
     """Importa los modulos concretos para que se auto-registren."""
-    from src.vision import detectors, liveness  # noqa: F401
+    from src.vision import detectors, encoders, liveness  # noqa: F401
