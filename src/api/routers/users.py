@@ -17,8 +17,13 @@ from fastapi import (
 from fastapi.concurrency import run_in_threadpool
 from pymongo.errors import DuplicateKeyError
 
-from src.api.dependencies import get_enrollment_service, get_user_repository
+from src.api.dependencies import (
+    get_enrollment_service,
+    get_scanner,
+    get_user_repository,
+)
 from src.api.enrollment import EnrollmentError, EnrollmentService
+from src.api.scanner_service import ScannerService
 from src.api.schemas import EnrollmentResponse, UserOut
 from src.database.repositories.user_repository import UserRepository
 from src.vision.mediapipe_runtime import ModelNotFoundError
@@ -27,6 +32,7 @@ router = APIRouter(prefix="/api/users", tags=["users"])
 
 UserRepo = Annotated[UserRepository, Depends(get_user_repository)]
 Enroller = Annotated[EnrollmentService, Depends(get_enrollment_service)]
+Scanner = Annotated[ScannerService, Depends(get_scanner)]
 
 ALLOWED_IMAGE_TYPES: frozenset[str] = frozenset({"image/jpeg", "image/png"})
 MAX_IMAGE_BYTES: int = 5 * 1024 * 1024
@@ -50,9 +56,12 @@ def get_user(user_id: str, repo: UserRepo) -> dict[str, object]:
 
 
 @router.delete("/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_user(user_id: str, repo: UserRepo) -> None:
+def delete_user(
+    user_id: str, repo: UserRepo, scanner: Scanner
+) -> None:
     if not repo.delete_by_id(user_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Usuario no existe")
+    scanner.reload_gallery()
 
 
 @router.post(
@@ -63,6 +72,7 @@ def delete_user(user_id: str, repo: UserRepo) -> None:
 async def enroll_user(
     repo: UserRepo,
     service: Enroller,
+    scanner: Scanner,
     student_code: Annotated[str, Form(min_length=3, max_length=20)],
     full_name: Annotated[str, Form(min_length=3, max_length=80)],
     photo: Annotated[UploadFile, File(description="Foto frontal")],
@@ -109,6 +119,7 @@ async def enroll_user(
         raise HTTPException(
             status.HTTP_409_CONFLICT, "Codigo de estudiante ya registrado"
         ) from exc
+    await run_in_threadpool(scanner.reload_gallery)
     return EnrollmentResponse(
         user_id=user_id,
         embeddings_stored=1,

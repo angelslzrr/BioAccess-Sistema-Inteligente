@@ -12,7 +12,126 @@
   const ALLOWED_TYPES = ["image/jpeg", "image/png"];
 
   const state = { photoBlob: null, stream: null, timer: null,
-    avgLatency: null, online: false };
+    avgLatency: null, online: false, scannerActive: false,
+    scannerBusy: false, pausedForModal: false };
+
+  const CAMERA_BUSY_MSG = "No se pudo acceder a la cámara. Verifica que " +
+    "no esté abierta en otra aplicación e intenta de nuevo.";
+
+  // ---------------------------------------------------------------
+  // Toma de asistencia (escáner del servidor)
+  // ---------------------------------------------------------------
+  function renderScanner() {
+    const active = state.scannerActive;
+    const toggle = $("scanner-toggle");
+    toggle.classList.toggle("btn--primary", !active);
+    toggle.classList.toggle("btn--stop", active);
+    $("scanner-toggle-label").textContent = active
+      ? "Detener asistencia" : "Iniciar asistencia";
+    $("scanner-icon-play").hidden = active;
+    $("scanner-icon-stop").hidden = !active;
+    $("scanner-badge").className =
+      `scan-badge scan-badge--${active ? "live" : "idle"}`;
+    $("scanner-badge-text").textContent = active
+      ? "Tomando asistencia en vivo" : "Cámara en espera";
+
+    const stream = $("live-stream");
+    $("live-panel").hidden = !active;
+    if (active) {
+      if (!stream.getAttribute("src")) {
+        stream.src = `${API_BASE_URL}/api/scanner/stream?t=${Date.now()}`;
+      }
+    } else {
+      // Quitar src corta la conexión MJPEG y oculta el panel.
+      stream.removeAttribute("src");
+    }
+  }
+
+  function setScannerActive(active) {
+    state.scannerActive = active;
+    renderScanner();
+    if (active) {
+      const auto = $("auto-refresh");
+      auto.checked = true;
+      applyAutoRefresh();
+    }
+  }
+
+  async function startScanner() {
+    const result = await api("/api/scanner/start", { method: "POST" });
+    setScannerActive(Boolean(result.active));
+  }
+
+  async function stopScanner() {
+    await api("/api/scanner/stop", { method: "POST" });
+    setScannerActive(false);
+  }
+
+  async function toggleScanner() {
+    if (state.scannerBusy) return;
+    state.scannerBusy = true;
+    const button = $("scanner-toggle");
+    button.disabled = true;
+    try {
+      if (state.scannerActive) {
+        await stopScanner();
+        toast("Toma de asistencia detenida");
+      } else {
+        $("scanner-toggle-label").textContent = "Iniciando…";
+        await startScanner();
+        refreshAll();
+      }
+    } catch (error) {
+      setScannerActive(false);
+      toast(error.message, "error");
+    } finally {
+      state.scannerBusy = false;
+      button.disabled = false;
+    }
+  }
+
+  async function syncScanner() {
+    if (state.scannerBusy || state.pausedForModal) return;
+    try {
+      const status = await api("/api/scanner/status");
+      if (status.active !== state.scannerActive) {
+        setScannerActive(status.active);
+        if (!status.active && status.error) toast(status.error, "error");
+      }
+    } catch (_) { /* el indicador de salud ya informa */ }
+  }
+
+  // Libera la webcam del servidor antes de usar getUserMedia.
+  async function pauseScannerForModal() {
+    if (!state.scannerActive || state.pausedForModal) return true;
+    state.scannerBusy = true;
+    try {
+      await stopScanner();
+      state.pausedForModal = true;
+      $("enroll-pause-note").hidden = false;
+      return true;
+    } catch (error) {
+      enrollMessage(CAMERA_BUSY_MSG, "error");
+      return false;
+    } finally {
+      state.scannerBusy = false;
+    }
+  }
+
+  async function resumeScannerAfterModal() {
+    if (!state.pausedForModal) return;
+    state.pausedForModal = false;
+    $("enroll-pause-note").hidden = true;
+    state.scannerBusy = true;
+    try {
+      await startScanner();
+      toast("Toma de asistencia reanudada");
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      state.scannerBusy = false;
+    }
+  }
 
   // ---------------------------------------------------------------
   // HTTP
@@ -217,7 +336,10 @@
       $("cam-capture").disabled = false;
     } catch (error) {
       $("cam-pane").hidden = true;
-      toast(`No se pudo abrir la cámara: ${error.message}`, "error");
+      enrollMessage(error.name === "NotAllowedError"
+        ? "Permite el acceso a la cámara en el navegador e intenta " +
+          "de nuevo."
+        : CAMERA_BUSY_MSG, "error");
     }
   }
 
@@ -239,6 +361,10 @@
     }
     $("cam-pane").hidden = false;
     $("cam-toggle").textContent = "Apagar cámara";
+    if (!(await pauseScannerForModal())) {
+      stopCamera();
+      return;
+    }
     await startCamera();
     if (!state.stream) $("cam-toggle").textContent = "Usar cámara";
   }
@@ -414,7 +540,9 @@
   }
 
   async function refreshAll() {
-    await Promise.all([checkHealth(), loadStats(), loadAudit()]);
+    await Promise.all([
+      checkHealth(), loadStats(), loadAudit(), syncScanner(),
+    ]);
   }
 
   async function clearHistory() {
@@ -450,9 +578,21 @@
       () => selectMainTab("students"));
 
     $("open-enroll").addEventListener("click", openEnrollModal);
+    $("scanner-toggle").addEventListener("click", toggleScanner);
+    $("live-collapse").addEventListener("click", () => {
+      const body = $("live-body");
+      body.hidden = !body.hidden;
+      $("live-collapse").textContent = body.hidden
+        ? "Mostrar video" : "Ocultar video";
+      $("live-collapse").setAttribute("aria-expanded",
+        String(!body.hidden));
+    });
     $("enroll-close").addEventListener("click", closeEnrollModal);
     $("enroll-cancel").addEventListener("click", closeEnrollModal);
-    $("enroll-modal").addEventListener("close", resetEnrollForm);
+    $("enroll-modal").addEventListener("close", () => {
+      resetEnrollForm();
+      resumeScannerAfterModal();
+    });
     $("enroll-form").addEventListener("submit", submitEnrollment);
     $("cam-toggle").addEventListener("click", toggleCamera);
     $("cam-capture").addEventListener("click", capturePhoto);
@@ -473,6 +613,7 @@
 
     refreshAll();
     loadStudents();
+    syncScanner();
     applyAutoRefresh();
   }
 

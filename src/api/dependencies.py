@@ -8,6 +8,7 @@ from __future__ import annotations
 import threading
 
 from src.api.enrollment import EnrollmentService
+from src.api.scanner_service import ScannerService, get_scanner_service
 from src.config import Settings, get_settings
 from src.database.connection import MongoConnection
 from src.database.repositories.access_log_repository import (
@@ -33,6 +34,10 @@ def get_user_repository() -> UserRepository:
 
 def get_access_log_repository() -> AccessLogRepository:
     return AccessLogRepository(get_mongo_connection())
+
+
+def get_scanner() -> ScannerService:
+    return get_scanner_service(get_settings())
 
 
 def get_enrollment_service() -> EnrollmentService:

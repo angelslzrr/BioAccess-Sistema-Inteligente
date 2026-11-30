@@ -126,6 +126,11 @@ class AccessEngine:
         self._last_time = 0.0
         self._stop = threading.Event()
 
+    @property
+    def is_paused(self) -> bool:
+        """``True`` durante la pausa posterior a un ACCESO CONCEDIDO."""
+        return time.monotonic() < self._paused_until
+
     def process_frame(self, frame: Frame) -> AccessEvent | None:
         return self.process_frame_report(frame).event
 

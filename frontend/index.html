@@ -29,13 +29,43 @@
           <small id="status-detail">Conectando con el sistema</small>
         </div>
       </div>
-      <button id="open-enroll" class="btn btn--primary" type="button">
+      <span id="scanner-badge" class="scan-badge scan-badge--idle"
+            role="status">
+        <span class="scan-badge__dot" aria-hidden="true"></span>
+        <span id="scanner-badge-text">Cámara en espera</span>
+      </span>
+      <button id="scanner-toggle" class="btn btn--primary btn--icon"
+              type="button">
+        <svg id="scanner-icon-play" viewBox="0 0 24 24" width="16"
+             height="16" fill="currentColor" aria-hidden="true">
+          <path d="M8 5.5v13a1 1 0 0 0 1.5.86l10-6.5a1 1 0 0 0 0-1.72
+                   l-10-6.5A1 1 0 0 0 8 5.5z"/>
+        </svg>
+        <svg id="scanner-icon-stop" viewBox="0 0 24 24" width="16"
+             height="16" fill="currentColor" aria-hidden="true" hidden>
+          <rect x="6" y="6" width="12" height="12" rx="2"/>
+        </svg>
+        <span id="scanner-toggle-label">Iniciar asistencia</span>
+      </button>
+      <button id="open-enroll" class="btn btn--outline" type="button">
         + Matricular estudiante
       </button>
     </div>
   </header>
 
   <main class="container">
+    <section id="live-panel" class="live" hidden
+             aria-label="Video en vivo">
+      <header class="live__head">
+        <strong>Video en vivo</strong>
+        <button id="live-collapse" class="btn btn--ghost btn--sm"
+                type="button" aria-expanded="true">Ocultar video</button>
+      </header>
+      <div id="live-body" class="live__body">
+        <img id="live-stream" class="live__video"
+             alt="Video en vivo de la toma de asistencia">
+      </div>
+    </section>
     <section class="kpis" aria-label="Indicadores rápidos">
       <article class="kpi">
         <span class="kpi__label">Total de accesos</span>
@@ -134,6 +164,10 @@
       </header>
 
       <div class="modal__body">
+        <p id="enroll-pause-note" class="note" hidden>
+          Pausamos la toma de asistencia un momento para usar la cámara
+          aquí. Al cerrar esta ventana se reanudará automáticamente.
+        </p>
         <label class="field">
           <span>Nombre completo</span>
           <input id="full-name" type="text" minlength="3" maxlength="80"

@@ -143,13 +143,21 @@ class CameraPreview:
     def __call__(self, frame: Frame, report: FrameReport) -> bool:
         """Devuelve ``True`` si el usuario pidio salir."""
         cv2 = self._cv2
-        self._update_fps()
-        state = self._tracker.update(report)
-        self._draw(frame, report, state)
+        self.annotate(frame, report)
         cv2.imshow(WINDOW_NAME, frame)
         key = cv2.waitKey(1) & 0xFF
         closed = cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_VISIBLE) < 1
         return key in (27, ord("q")) or closed
+
+    def annotate(self, frame: Frame, report: FrameReport) -> DisplayState:
+        """Dibuja el HUD sobre ``frame`` sin abrir ninguna ventana.
+
+        Lo reutiliza el streaming MJPEG del dashboard.
+        """
+        self._update_fps()
+        state = self._tracker.update(report)
+        self._draw(frame, report, state)
+        return state
 
     def close(self) -> None:
         self._cv2.destroyAllWindows()

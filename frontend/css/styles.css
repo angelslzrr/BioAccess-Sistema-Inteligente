@@ -399,3 +399,86 @@ input:focus-visible, select:focus-visible, .btn:focus-visible,
   .brand__sub { display: none; }
   th, td { padding: 0.55rem 0.5rem; font-size: 13px; }
 }
+
+/* ---------- Toma de asistencia ---------- */
+.btn--icon { display: inline-flex; align-items: center; gap: 0.45rem; }
+.btn--outline {
+  background: transparent;
+  color: #e2e8f0;
+  border: 1px solid #475569;
+}
+.btn--outline:hover:not(:disabled) {
+  background: rgba(148, 163, 184, 0.15);
+  border-color: #94a3b8;
+}
+.btn--stop { background: #b91c1c; color: #fff; }
+.btn--stop:hover:not(:disabled) { background: #991b1b; }
+
+.scan-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 0.3rem 0.7rem;
+  border-radius: 999px;
+}
+.scan-badge__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #94a3b8;
+}
+.scan-badge--idle { color: #94a3b8; }
+.scan-badge--live {
+  color: #fecaca;
+  background: rgba(239, 68, 68, 0.15);
+}
+.scan-badge--live .scan-badge__dot {
+  background: #ef4444;
+  animation: pulse-live 1.4s infinite;
+}
+@keyframes pulse-live {
+  0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.65); }
+  70% { box-shadow: 0 0 0 8px rgba(239, 68, 68, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+}
+
+.live {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  margin-bottom: 1.25rem;
+  overflow: hidden;
+}
+.live__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.6rem 1rem;
+  border-bottom: 1px solid var(--border);
+}
+.live__body { padding: 1rem; background: #0b1220; text-align: center; }
+.live__body[hidden] { display: none; }
+.live__video {
+  width: 100%;
+  max-width: 720px;
+  aspect-ratio: 4 / 3;
+  object-fit: contain;
+  border-radius: 8px;
+  background: #000;
+}
+
+.note {
+  margin: 0 0 1rem;
+  padding: 0.6rem 0.8rem;
+  font-size: 13px;
+  color: var(--warn);
+  background: var(--warn-bg);
+  border-radius: 8px;
+}
+
+@media (max-width: 720px) {
+  .topbar__right { flex-wrap: wrap; }
+}
