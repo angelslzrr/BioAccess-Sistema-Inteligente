@@ -30,7 +30,16 @@ class BlinkThenFingersStrategy(LivenessStrategy):
 
     def evaluate(self, frame: Frame, face: FaceDetection) -> LivenessResult:
         if self._escalated:
-            return self._fallback.evaluate(frame, face)
+            fallback = self._fallback.evaluate(frame, face)
+            if fallback.is_conclusive and not fallback.is_live:
+                return LivenessResult(
+                    is_live=False,
+                    score=fallback.score,
+                    strategy=self.name,
+                    reason="Posible suplantación (falló prueba de vida)",
+                    is_conclusive=True,
+                )
+            return fallback
         result = self._primary.evaluate(frame, face)
         if result.is_conclusive and not result.is_live:
             self._escalated = True

@@ -10,13 +10,138 @@
     spoof: "Intento de fraude",
   };
   const ALLOWED_TYPES = ["image/jpeg", "image/png"];
+  const STORAGE_WEEK_KEY = "bioaccess_last_week";
+  const STORAGE_TYPE_KEY = "bioaccess_last_session_type";
+  const HUD_POLL_MS = 350;
 
-  const state = { photoBlob: null, stream: null, timer: null,
-    avgLatency: null, online: false, scannerActive: false,
-    scannerBusy: false, pausedForModal: false };
+  const state = {
+    photoBlob: null,
+    stream: null,
+    timer: null,
+    hudTimer: null,
+    avgLatency: null,
+    online: false,
+    scannerActive: false,
+    scannerBusy: false,
+    pausedForModal: false,
+    session: null,
+    selectedSessionType: "Teoría",
+    lastUiState: "waiting",
+  };
 
   const CAMERA_BUSY_MSG = "No se pudo acceder a la cámara. Verifica que " +
     "no esté abierta en otra aplicación e intenta de nuevo.";
+
+  // ---------------------------------------------------------------
+  // Sesiones y HUD del escáner
+  // ---------------------------------------------------------------
+  function formatLiveSession(session) {
+    if (!session || !session.week || !session.session_type) {
+      return "En vivo";
+    }
+    return `En vivo · Semana ${session.week} — ${session.session_type}`;
+  }
+
+  function renderHud(status) {
+    const hud = $("live-hud");
+    const text = $("hud-text");
+    const fingers = $("hud-icon-fingers");
+    const countdown = $("hud-countdown");
+    const uiState = status?.ui_state || "waiting";
+    const name = status?.user_name || "Estudiante";
+    const secs = status?.countdown;
+
+    hud.className = `hud hud--${uiState}`;
+    fingers.hidden = uiState !== "three_fingers";
+
+    if (uiState === "blink") {
+      text.textContent = "Mira a la cámara y parpadea";
+    } else if (uiState === "three_fingers") {
+      text.textContent =
+        "Verificación adicional: muestra 3 dedos frente a la cámara";
+    } else if (uiState === "granted") {
+      text.textContent =
+        `✓ Asistencia registrada, ${name}. Puedes retirarte`;
+    } else if (uiState === "already_registered") {
+      text.textContent =
+        `ℹ ${name}, tu asistencia ya fue registrada en esta sesión`;
+    } else if (uiState === "failed") {
+      text.textContent =
+        "No se pudo verificar tu identidad. Acércate al docente";
+    } else {
+      text.textContent = "Listo para el siguiente estudiante";
+    }
+
+    if (secs != null && (
+      uiState === "granted" || uiState === "already_registered"
+    )) {
+      countdown.textContent = `Siguiente en ${secs}s`;
+      countdown.hidden = false;
+    } else {
+      countdown.hidden = true;
+    }
+  }
+
+  function startHudPolling() {
+    stopHudPolling();
+    state.hudTimer = setInterval(syncScanner, HUD_POLL_MS);
+  }
+
+  function stopHudPolling() {
+    if (state.hudTimer) {
+      clearInterval(state.hudTimer);
+      state.hudTimer = null;
+    }
+  }
+
+  function selectSessionType(type) {
+    state.selectedSessionType = type === "Práctica" ? "Práctica" : "Teoría";
+    const isTeoria = state.selectedSessionType === "Teoría";
+    $("seg-teoria").classList.toggle("segmented__btn--active", isTeoria);
+    $("seg-practica").classList.toggle("segmented__btn--active", !isTeoria);
+    $("seg-teoria").setAttribute("aria-checked", String(isTeoria));
+    $("seg-practica").setAttribute("aria-checked", String(!isTeoria));
+  }
+
+  function openSessionModal() {
+    const savedWeek = localStorage.getItem(STORAGE_WEEK_KEY);
+    if (savedWeek && Number(savedWeek) >= 1 && Number(savedWeek) <= 16) {
+      $("session-week").value = String(savedWeek);
+    }
+    const savedType = localStorage.getItem(STORAGE_TYPE_KEY) || "Teoría";
+    selectSessionType(savedType);
+    $("session-modal").showModal();
+  }
+
+  function closeSessionModal() {
+    $("session-modal").close();
+  }
+
+  async function submitSessionStart(event) {
+    event.preventDefault();
+    if (state.scannerBusy) return;
+    const week = Number($("session-week").value);
+    const sessionType = state.selectedSessionType;
+    localStorage.setItem(STORAGE_WEEK_KEY, String(week));
+    localStorage.setItem(STORAGE_TYPE_KEY, sessionType);
+    const session = { week, session_type: sessionType };
+    closeSessionModal();
+
+    state.scannerBusy = true;
+    const button = $("scanner-toggle");
+    button.disabled = true;
+    try {
+      $("scanner-toggle-label").textContent = "Iniciando…";
+      await startScanner(session);
+      refreshAll();
+    } catch (error) {
+      setScannerActive(false);
+      toast(error.message, "error");
+    } finally {
+      state.scannerBusy = false;
+      button.disabled = false;
+    }
+  }
 
   // ---------------------------------------------------------------
   // Toma de asistencia (escáner del servidor)
@@ -32,8 +157,12 @@
     $("scanner-icon-stop").hidden = !active;
     $("scanner-badge").className =
       `scan-badge scan-badge--${active ? "live" : "idle"}`;
+    const liveLabel = formatLiveSession(state.session);
     $("scanner-badge-text").textContent = active
-      ? "Tomando asistencia en vivo" : "Cámara en espera";
+      ? liveLabel : "Cámara en espera";
+
+    $("live-session-badge").hidden = !active;
+    $("live-session-badge-text").textContent = liveLabel;
 
     const stream = $("live-stream");
     $("live-panel").hidden = !active;
@@ -44,43 +173,80 @@
     } else {
       // Quitar src corta la conexión MJPEG y oculta el panel.
       stream.removeAttribute("src");
+      renderHud({ ui_state: "waiting" });
+    }
+  }
+
+  function applySessionFromStatus(status) {
+    if (status && status.session_week && status.session_type) {
+      state.session = {
+        week: status.session_week,
+        session_type: status.session_type,
+        label: status.session_label,
+      };
+    } else if (!status || !status.active) {
+      state.session = null;
     }
   }
 
   function setScannerActive(active) {
     state.scannerActive = active;
+    if (!active) state.lastUiState = "waiting";
     renderScanner();
     if (active) {
+      startHudPolling();
       const auto = $("auto-refresh");
       auto.checked = true;
       applyAutoRefresh();
+    } else {
+      stopHudPolling();
     }
   }
 
-  async function startScanner() {
-    const result = await api("/api/scanner/start", { method: "POST" });
+  async function startScanner(session = null) {
+    const options = { method: "POST" };
+    if (session && session.week && session.session_type) {
+      options.headers = { "Content-Type": "application/json" };
+      options.body = JSON.stringify({
+        week: session.week,
+        session_type: session.session_type,
+      });
+    }
+    const result = await api("/api/scanner/start", options);
+    applySessionFromStatus(result);
     setScannerActive(Boolean(result.active));
+    renderHud(result);
   }
 
   async function stopScanner() {
     await api("/api/scanner/stop", { method: "POST" });
+    state.session = null;
     setScannerActive(false);
+  }
+
+  async function nextStudent() {
+    if (!state.scannerActive || state.scannerBusy) return;
+    try {
+      const status = await api("/api/scanner/next", { method: "POST" });
+      state.lastUiState = status.ui_state || "waiting";
+      renderHud(status);
+    } catch (error) {
+      toast(error.message, "error");
+    }
   }
 
   async function toggleScanner() {
     if (state.scannerBusy) return;
+    if (!state.scannerActive) {
+      openSessionModal();
+      return;
+    }
     state.scannerBusy = true;
     const button = $("scanner-toggle");
     button.disabled = true;
     try {
-      if (state.scannerActive) {
-        await stopScanner();
-        toast("Toma de asistencia detenida");
-      } else {
-        $("scanner-toggle-label").textContent = "Iniciando…";
-        await startScanner();
-        refreshAll();
-      }
+      await stopScanner();
+      toast("Toma de asistencia detenida");
     } catch (error) {
       setScannerActive(false);
       toast(error.message, "error");
@@ -94,9 +260,23 @@
     if (state.scannerBusy || state.pausedForModal) return;
     try {
       const status = await api("/api/scanner/status");
+      applySessionFromStatus(status);
       if (status.active !== state.scannerActive) {
         setScannerActive(status.active);
         if (!status.active && status.error) toast(status.error, "error");
+      } else if (status.active) {
+        renderScanner();
+      }
+      if (status.active) {
+        renderHud(status);
+        const uiState = status.ui_state || "waiting";
+        if (uiState !== state.lastUiState) {
+          state.lastUiState = uiState;
+          if (uiState === "granted" || uiState === "failed") {
+            loadStats();
+            loadAudit();
+          }
+        }
       }
     } catch (_) { /* el indicador de salud ya informa */ }
   }
@@ -105,8 +285,10 @@
   async function pauseScannerForModal() {
     if (!state.scannerActive || state.pausedForModal) return true;
     state.scannerBusy = true;
+    const activeSession = state.session;
     try {
       await stopScanner();
+      state.session = activeSession;
       state.pausedForModal = true;
       $("enroll-pause-note").hidden = false;
       return true;
@@ -124,7 +306,7 @@
     $("enroll-pause-note").hidden = true;
     state.scannerBusy = true;
     try {
-      await startScanner();
+      await startScanner(state.session);
       toast("Toma de asistencia reanudada");
     } catch (error) {
       toast(error.message, "error");
@@ -470,6 +652,21 @@
   // ---------------------------------------------------------------
   // Historial de asistencia
   // ---------------------------------------------------------------
+  function syncSessionFilter(sessions) {
+    const select = $("session-filter");
+    const current = select.value;
+    const options = [new Option("Todas las sesiones", "")];
+    (sessions || []).forEach((label) => {
+      options.push(new Option(label, label));
+    });
+    select.replaceChildren(...options);
+    if (current && (sessions || []).includes(current)) {
+      select.value = current;
+    } else {
+      select.value = "";
+    }
+  }
+
   async function loadStats() {
     try {
       const stats = await api("/api/access-logs/stats");
@@ -478,6 +675,7 @@
       $("m-denied").textContent = String(stats.denied);
       $("m-alerts").textContent = String(stats.alerts);
       state.avgLatency = stats.avg_latency_ms;
+      syncSessionFilter(stats.sessions);
       renderStatus();
     } catch (_) { /* el indicador de salud ya informa */ }
   }
@@ -507,6 +705,15 @@
     const tr = document.createElement("tr");
     if (log.is_alert) tr.className = "row--alert";
     cell(tr, formatDate(log.timestamp));
+    const sessionTd = cell(tr, "");
+    if (log.session_label) {
+      const tag = document.createElement("span");
+      tag.className = "session-tag";
+      tag.textContent = log.session_label;
+      sessionTd.appendChild(tag);
+    } else {
+      sessionTd.textContent = "\u2014";
+    }
     const status = cell(tr, "");
     const pill = document.createElement("span");
     pill.className = `pill pill--${log.status}`;
@@ -523,19 +730,21 @@
   async function loadAudit() {
     const body = $("audit-body");
     const filter = $("audit-filter").value;
+    const session = $("session-filter").value;
     const query = new URLSearchParams({ limit: "100" });
     if (filter) query.set("status", filter);
+    if (session) query.set("session", session);
     try {
       const logs = await api(`/api/access-logs?${query}`);
       if (logs.length === 0) {
-        emptyRow(body, 6, "Cuando la cámara detecte un ingreso, el registro aparecerá aquí automáticamente");
+        emptyRow(body, 7, "Cuando la cámara detecte un ingreso, el registro aparecerá aquí automáticamente");
       } else {
         body.replaceChildren(...logs.map(auditRow));
       }
       $("audit-updated").textContent =
         `Actualizado: ${new Date().toLocaleTimeString("es-PE")}`;
     } catch (error) {
-      emptyRow(body, 6, `No se pudo cargar: ${error.message}`);
+      emptyRow(body, 7, `No se pudo cargar: ${error.message}`);
     }
   }
 
@@ -569,6 +778,21 @@
     }
   }
 
+  function handleGlobalKeydown(event) {
+    if (event.code !== "Space" && event.key !== " ") return;
+    if (!state.scannerActive) return;
+    if (document.querySelector("dialog[open]")) return;
+    const target = event.target;
+    if (target && (
+      target.isContentEditable ||
+      ["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(target.tagName)
+    )) {
+      return;
+    }
+    event.preventDefault();
+    nextStudent();
+  }
+
   // ---------------------------------------------------------------
   // Arranque
   // ---------------------------------------------------------------
@@ -579,6 +803,14 @@
 
     $("open-enroll").addEventListener("click", openEnrollModal);
     $("scanner-toggle").addEventListener("click", toggleScanner);
+    $("scanner-next").addEventListener("click", nextStudent);
+    $("session-close").addEventListener("click", closeSessionModal);
+    $("session-cancel").addEventListener("click", closeSessionModal);
+    $("session-form").addEventListener("submit", submitSessionStart);
+    $("seg-teoria").addEventListener("click",
+      () => selectSessionType("Teoría"));
+    $("seg-practica").addEventListener("click",
+      () => selectSessionType("Práctica"));
     $("live-collapse").addEventListener("click", () => {
       const body = $("live-body");
       body.hidden = !body.hidden;
@@ -607,8 +839,10 @@
       loadStudents();
     });
     $("audit-filter").addEventListener("change", loadAudit);
+    $("session-filter").addEventListener("change", loadAudit);
     $("clear-btn").addEventListener("click", clearHistory);
     $("auto-refresh").addEventListener("change", applyAutoRefresh);
+    document.addEventListener("keydown", handleGlobalKeydown);
     window.addEventListener("beforeunload", stopCamera);
 
     refreshAll();

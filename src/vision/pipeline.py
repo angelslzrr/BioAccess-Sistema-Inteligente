@@ -100,6 +100,12 @@ class VisionPipeline:
         match = matcher.match(embedding, gallery)
         return VisionResult(face=face, liveness=liveness_result, match=match)
 
+    def has_face(self, frame: Frame) -> bool:
+        """Comprueba rapidamente si hay un rostro en el cuadro."""
+        with self._lock:
+            detector = self._detector
+        return bool(detector.detect(frame))
+
     def reset_liveness(self) -> None:
         """Reinicia la estrategia de vitalidad tras una decision."""
         with self._lock:

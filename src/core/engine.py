@@ -10,15 +10,16 @@ Flujo por frame (camino sincrono < 1000 ms)::
 from __future__ import annotations
 
 import logging
+import math
 import sys
 import threading
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
 from typing import Any
 
 from src.core.event_bus import EventBus
-from src.core.events import AccessEvent, AccessStatus
+from src.core.events import AccessEvent, AccessStatus, ClassSession
 from src.vision.models import Frame, VisionResult
 from src.vision.pipeline import VisionPipeline
 
@@ -26,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 CAPTURE_WIDTH = 640
 CAPTURE_HEIGHT = 480
+SPOOF_DEFAULT_REASON = "Posible suplantación (falló prueba de vida)"
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +37,7 @@ class FrameReport:
     result: VisionResult
     latency_ms: float
     event: AccessEvent | None = None
+    already_registered_name: str | None = None
 
 
 FrameCallback = Callable[[Frame, FrameReport], bool]
@@ -83,7 +86,7 @@ class AccessDecisionPolicy:
             return AccessEvent(
                 status=AccessStatus.SPOOF_DETECTED,
                 liveness_score=liveness.score,
-                reason=liveness.reason or "Vitalidad no verificada",
+                reason=liveness.reason or SPOOF_DEFAULT_REASON,
                 latency_ms=latency_ms,
             )
         match = result.match
@@ -115,46 +118,202 @@ class AccessEngine:
         cooldown_seconds: float = 3.0,
         policy: AccessDecisionPolicy | None = None,
         granted_pause_seconds: float = 0.0,
+        session: ClassSession | None = None,
+        registered_user_ids: Iterable[str] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        no_face_release_frames: int = 6,
+        min_pause_seconds: float = 1.0,
+        failed_hold_seconds: float = 3.5,
     ) -> None:
         self._pipeline = pipeline
         self._bus = event_bus
         self._cooldown = cooldown_seconds
         self._granted_pause = granted_pause_seconds
+        self._failed_hold = failed_hold_seconds
+        self._session = session
+        self._deduplicate = (
+            session is not None or registered_user_ids is not None
+        )
+        self._registered_users: set[str] = set(registered_user_ids or ())
+        self._clock = clock
+        self._no_face_release = no_face_release_frames
+        self._min_pause = min_pause_seconds
         self._paused_until = 0.0
+        self._paused_at = 0.0
+        self._no_face_streak = 0
         self._policy = policy or AccessDecisionPolicy()
         self._last_key: tuple[AccessStatus, str | None] | None = None
         self._last_time = 0.0
         self._stop = threading.Event()
+        self._state_lock = threading.Lock()
+        self._ui_state = "waiting"
+        self._hold_state: str | None = None
+        self._ui_user_name: str | None = None
 
     @property
     def is_paused(self) -> bool:
-        """``True`` durante la pausa posterior a un ACCESO CONCEDIDO."""
-        return time.monotonic() < self._paused_until
+        """``True`` durante la pausa posterior a una validacion."""
+        with self._state_lock:
+            return self._clock() < self._paused_until
+
+    def ui_snapshot(self) -> dict[str, Any]:
+        """Estado detallado para el HUD del dashboard."""
+        with self._state_lock:
+            now = self._clock()
+            if self._hold_state is not None and now < self._paused_until:
+                remaining = max(math.ceil(self._paused_until - now), 1)
+                return {
+                    "ui_state": self._hold_state,
+                    "user_name": self._ui_user_name,
+                    "countdown": remaining,
+                }
+            return {
+                "ui_state": self._ui_state,
+                "user_name": None,
+                "countdown": None,
+            }
+
+    def skip_to_next(self) -> None:
+        """Fuerza el regreso inmediato al estado de espera."""
+        with self._state_lock:
+            self._clear_hold_locked()
+            self._last_key = None
+            self._last_time = 0.0
+        self._pipeline.reset_liveness()
+
+    def _clear_hold_locked(self) -> None:
+        self._paused_until = 0.0
+        self._paused_at = 0.0
+        self._no_face_streak = 0
+        self._hold_state = None
+        self._ui_state = "waiting"
+        self._ui_user_name = None
+
+    def _enter_hold(
+        self,
+        state: str,
+        user_name: str | None,
+        duration: float,
+        now: float,
+    ) -> None:
+        with self._state_lock:
+            if duration > 0:
+                self._hold_state = state
+                self._ui_user_name = user_name
+                self._paused_at = now
+                self._paused_until = now + duration
+                self._no_face_streak = 0
+            else:
+                self._clear_hold_locked()
+
+    def _handle_pause(self, frame: Frame, now: float) -> bool:
+        """Gestiona la pausa activa. Devuelve ``True`` si sigue pausado."""
+        with self._state_lock:
+            if now >= self._paused_until:
+                if self._hold_state is not None:
+                    self._clear_hold_locked()
+                return False
+            can_release = (
+                self._hold_state in ("granted", "already_registered")
+                and (now - self._paused_at) >= self._min_pause
+            )
+        if can_release and not self._pipeline.has_face(frame):
+            with self._state_lock:
+                self._no_face_streak += 1
+                if self._no_face_streak >= self._no_face_release:
+                    self._clear_hold_locked()
+                    return True
+        elif can_release:
+            with self._state_lock:
+                self._no_face_streak = 0
+        return True
+
+    def _update_scanning_ui(self, result: VisionResult) -> None:
+        with self._state_lock:
+            if not result.has_face:
+                self._ui_state = "waiting"
+                self._ui_user_name = None
+                return
+            liveness = result.liveness
+            reason = (
+                liveness.reason.lower()
+                if liveness is not None and liveness.reason
+                else ""
+            )
+            if (
+                liveness is not None
+                and (liveness.strategy == "three_fingers" or "dedos" in reason)
+            ):
+                self._ui_state = "three_fingers"
+            else:
+                self._ui_state = "blink"
+
+    def _stamp_session(self, event: AccessEvent) -> AccessEvent:
+        if self._session is None:
+            return event
+        return replace(
+            event,
+            session_week=self._session.week,
+            session_type=self._session.session_type,
+            session_label=self._session.label,
+        )
 
     def process_frame(self, frame: Frame) -> AccessEvent | None:
         return self.process_frame_report(frame).event
 
     def process_frame_report(self, frame: Frame) -> FrameReport:
         """Como :meth:`process_frame` pero con el detalle del frame."""
-        if time.monotonic() < self._paused_until:
-            # Pausa tras ACCESO CONCEDIDO: no se procesa ni se registra.
+        now = self._clock()
+        if self._handle_pause(frame, now):
             return FrameReport(VisionResult(face=None), 0.0, None)
         started = time.perf_counter()
         result = self._pipeline.process(frame)
         pipeline_ms = (time.perf_counter() - started) * 1000.0
+        self._update_scanning_ui(result)
         event = self._policy.decide(result, pipeline_ms)
-        if event is None or self._in_cooldown(event):
+        if event is None:
+            return FrameReport(result, pipeline_ms, None)
+        event = self._stamp_session(event)
+        if (
+            event.is_granted
+            and self._deduplicate
+            and event.user_id is not None
+            and event.user_id in self._registered_users
+        ):
+            self._pipeline.reset_liveness()
+            self._enter_hold(
+                "already_registered",
+                event.full_name,
+                self._granted_pause,
+                self._clock(),
+            )
+            return FrameReport(
+                result,
+                pipeline_ms,
+                None,
+                already_registered_name=event.full_name,
+            )
+        if self._in_cooldown(event):
             return FrameReport(result, pipeline_ms, None)
         self._pipeline.reset_liveness()
         self._bus.publish(event)  # incluye el camino SYNC (Arduino)
-        if event.is_granted and self._granted_pause > 0:
-            self._paused_until = time.monotonic() + self._granted_pause
+        if event.is_granted:
+            if self._deduplicate and event.user_id is not None:
+                self._registered_users.add(event.user_id)
+            self._enter_hold(
+                "granted",
+                event.full_name,
+                self._granted_pause,
+                self._clock(),
+            )
+        else:
+            self._enter_hold("failed", None, self._failed_hold, self._clock())
         total_ms = (time.perf_counter() - started) * 1000.0
         return FrameReport(result, total_ms, event)
 
     def _in_cooldown(self, event: AccessEvent) -> bool:
         """Evita publicar el mismo resultado en cada frame."""
-        now = time.monotonic()
+        now = self._clock()
         key = (event.status, event.user_id)
         if key == self._last_key and now - self._last_time < self._cooldown:
             return True

@@ -16,19 +16,58 @@ class AccessLogRepository(BaseRepository):
     def ensure_indexes(self) -> None:
         self.collection.create_index([("timestamp", DESCENDING)])
         self.collection.create_index("event_id", unique=True)
+        self.collection.create_index("session_label")
 
     def list_recent(
         self,
         limit: int = 50,
         status: str | None = None,
+        session_label: str | None = None,
     ) -> list[Document]:
-        query: Document = {"status": status} if status else {}
+        query: Document = {}
+        if status:
+            query["status"] = status
+        if session_label:
+            query["session_label"] = session_label
         cursor = (
             self.collection.find(query)
             .sort("timestamp", DESCENDING)
             .limit(limit)
         )
         return [doc for doc in map(self.serialize, cursor) if doc]
+
+    def list_sessions(self) -> list[str]:
+        """Devuelve las sesiones unicas con registros (mas reciente)."""
+        rows = list(
+            self.collection.aggregate(
+                [
+                    {"$match": {"session_label": {"$ne": None}}},
+                    {
+                        "$group": {
+                            "_id": "$session_label",
+                            "week": {"$first": "$session_week"},
+                            "type": {"$first": "$session_type"},
+                        }
+                    },
+                ]
+            )
+        )
+        rows.sort(
+            key=lambda r: (-(r.get("week") or 0), str(r.get("type") or ""))
+        )
+        return [str(r["_id"]) for r in rows if r.get("_id")]
+
+    def get_registered_user_ids(self, session_label: str) -> set[str]:
+        """IDs de estudiantes que ya registraron asistencia en la sesion."""
+        cursor = self.collection.find(
+            {
+                "status": "granted",
+                "session_label": session_label,
+                "user_id": {"$ne": None},
+            },
+            {"user_id": 1},
+        )
+        return {str(doc["user_id"]) for doc in cursor if doc.get("user_id")}
 
     def stats(self) -> Document:
         """Metricas rapidas: totales por estado y latencia promedio."""
@@ -50,6 +89,7 @@ class AccessLogRepository(BaseRepository):
                 ]
             )
         )
+        avg_latency = latency[0].get("avg") if latency else None
         return {
             "total": sum(by_status.values()),
             "granted": by_status.get("granted", 0),
@@ -57,8 +97,11 @@ class AccessLogRepository(BaseRepository):
             "spoof": by_status.get("spoof", 0),
             "alerts": self.count({"is_alert": True}),
             "avg_latency_ms": (
-                round(float(latency[0]["avg"]), 1) if latency else None
+                round(float(avg_latency), 1)
+                if avg_latency is not None
+                else None
             ),
+            "sessions": self.list_sessions(),
         }
 
     def delete_all(self) -> int:

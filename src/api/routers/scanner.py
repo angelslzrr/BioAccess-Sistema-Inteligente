@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from src.api.dependencies import get_scanner
 from src.api.scanner_service import BOUNDARY, ScannerService
+from src.core.events import ClassSession
 
 router = APIRouter(prefix="/api/scanner", tags=["scanner"])
 
 Scanner = Annotated[ScannerService, Depends(get_scanner)]
+
+
+class ScannerStartRequest(BaseModel):
+    week: int = Field(ge=1, le=16)
+    session_type: Literal["Teoría", "Práctica"]
 
 
 class ScannerStatus(BaseModel):
@@ -22,11 +28,25 @@ class ScannerStatus(BaseModel):
     paused: bool
     error: str | None = None
     detector: str
+    ui_state: str = "waiting"
+    user_name: str | None = None
+    countdown: int | None = None
+    session_week: int | None = None
+    session_type: str | None = None
+    session_label: str | None = None
 
 
 @router.post("/start", response_model=ScannerStatus)
-def start_scanner(scanner: Scanner) -> dict[str, object]:
-    result = scanner.start()
+def start_scanner(
+    scanner: Scanner,
+    payload: Annotated[ScannerStartRequest | None, Body()] = None,
+) -> dict[str, object]:
+    session = (
+        ClassSession(week=payload.week, session_type=payload.session_type)
+        if payload is not None
+        else None
+    )
+    result = scanner.start(session=session)
     if result["error"]:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, str(result["error"])
@@ -37,6 +57,11 @@ def start_scanner(scanner: Scanner) -> dict[str, object]:
 @router.post("/stop", response_model=ScannerStatus)
 def stop_scanner(scanner: Scanner) -> dict[str, object]:
     return scanner.stop()
+
+
+@router.post("/next", response_model=ScannerStatus)
+def next_student(scanner: Scanner) -> dict[str, object]:
+    return scanner.next_student()
 
 
 @router.get("/status", response_model=ScannerStatus)

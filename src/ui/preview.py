@@ -132,11 +132,16 @@ class StatusTracker:
 class CameraPreview:
     """Callback para ``AccessEngine.run``: dibuja y atiende el teclado."""
 
-    def __init__(self, tracker: StatusTracker | None = None) -> None:
+    def __init__(
+        self,
+        tracker: StatusTracker | None = None,
+        draw_banner: bool = True,
+    ) -> None:
         import cv2  # import diferido
 
         self._cv2 = cv2
         self._tracker = tracker or StatusTracker()
+        self._draw_banner_enabled = draw_banner
         self._last_tick = time.perf_counter()
         self._fps = 0.0
 
@@ -191,7 +196,8 @@ class CameraPreview:
                 state.color,
                 3,
             )
-        self._draw_banner(frame, state)
+        if self._draw_banner_enabled:
+            self._draw_banner(frame, state)
         self._draw_metrics(frame, report)
 
     def _panel(

@@ -23,9 +23,12 @@ def list_access_logs(
     repo: LogRepo,
     limit: Annotated[int, Query(ge=1, le=500)] = 50,
     status: AccessStatus | None = None,
+    session: str | None = None,
 ) -> list[dict[str, object]]:
     return repo.list_recent(
-        limit=limit, status=status.value if status else None
+        limit=limit,
+        status=status.value if status else None,
+        session_label=session,
     )
 
 
@@ -44,6 +47,11 @@ def delete_access_log(event_id: str, repo: LogRepo) -> None:
 @router.get("/stats", response_model=AccessStatsOut)
 def access_stats(repo: LogRepo) -> dict[str, object]:
     return repo.stats()
+
+
+@router.get("/sessions", response_model=list[str])
+def list_sessions(repo: LogRepo) -> list[str]:
+    return repo.list_sessions()
 
 
 @router.get("/alerts", response_model=list[AccessLogOut])

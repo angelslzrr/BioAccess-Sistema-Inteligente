@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     # --- Vision ---
     camera_index: int = 0
     face_detector: str = "haar"
-    liveness_strategy: str = "blink"
+    liveness_strategy: str = "blink_then_fingers"
     face_encoder: str = "sface"
     similarity_metric: str = "cosine"
     # Coseno re-escalado a [0, 1]: 0.75 equivale a coseno 0.50. Calibrar
@@ -36,8 +36,8 @@ class Settings(BaseSettings):
     match_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
     gallery_path: str = "data/gallery.json"
     event_cooldown_seconds: float = Field(default=3.0, ge=0.0)
-    # Pausa tras un ACCESO CONCEDIDO (sin duplicar asistencias).
-    granted_pause_seconds: float = Field(default=7.0, ge=0.0)
+    # Pausa tras validar un estudiante (4-5s o hasta que salga del cuadro).
+    granted_pause_seconds: float = Field(default=4.5, ge=0.0)
 
     # --- IoT / Arduino ---
     serial_port: str = "COM3"

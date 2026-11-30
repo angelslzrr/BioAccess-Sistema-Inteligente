@@ -57,13 +57,70 @@
     <section id="live-panel" class="live" hidden
              aria-label="Video en vivo">
       <header class="live__head">
-        <strong>Video en vivo</strong>
+        <div class="live__title">
+          <strong>Video en vivo</strong>
+          <span id="live-session-badge" class="live-session-badge" hidden>
+            <span class="live-session-badge__dot" aria-hidden="true"></span>
+            <span id="live-session-badge-text"></span>
+          </span>
+        </div>
         <button id="live-collapse" class="btn btn--ghost btn--sm"
                 type="button" aria-expanded="true">Ocultar video</button>
       </header>
       <div id="live-body" class="live__body">
-        <img id="live-stream" class="live__video"
-             alt="Video en vivo de la toma de asistencia">
+        <div class="live__stage">
+          <img id="live-stream" class="live__video"
+               alt="Video en vivo de la toma de asistencia">
+          <div id="live-hud" class="hud hud--waiting" role="status"
+               aria-live="polite">
+            <span id="hud-icon-fingers" class="hud__svg" hidden
+                  aria-hidden="true">
+              <!-- Mano anatomica de 5 dedos: indice, medio y anular extendidos; pulgar y menique doblados -->
+              <svg viewBox="0 0 64 64" width="44" height="44" fill="none"
+                   xmlns="http://www.w3.org/2000/svg">
+                <!-- Dedo indice extendido -->
+                <path d="M18 33V13.5C18 11 20 9 22.5 9C25 9 27 11 27 13.5V31"
+                      fill="#DBEAFE" stroke="#1D4ED8" stroke-width="2.4"
+                      stroke-linecap="round" stroke-linejoin="round"/>
+                <!-- Dedo medio extendido -->
+                <path d="M27 31V9.5C27 7 29 5 31.5 5C34 5 36 7 36 9.5V31"
+                      fill="#DBEAFE" stroke="#1D4ED8" stroke-width="2.4"
+                      stroke-linecap="round" stroke-linejoin="round"/>
+                <!-- Dedo anular extendido -->
+                <path d="M36 31V13.5C36 11 38 9 40.5 9C43 9 45 11 45 13.5V33"
+                      fill="#DBEAFE" stroke="#1D4ED8" stroke-width="2.4"
+                      stroke-linecap="round" stroke-linejoin="round"/>
+                <!-- Palma y muneca -->
+                <path d="M18 32C15.5 33 14 35.8 14 39.5C14 48.5 20.5 55.5
+                         31.5 55.5C42.5 55.5 49 48.5 49 39.5V34.5C49 32.5
+                         47.2 31 45 31"
+                      fill="#DBEAFE" stroke="#1D4ED8" stroke-width="2.4"
+                      stroke-linecap="round" stroke-linejoin="round"/>
+                <!-- Menique doblado hacia la palma -->
+                <path d="M45 32.5C48.5 32.5 51 34.8 51 37.8C51 40.8 48.5 43
+                         45 43H40.5C38.6 43 37 41.5 37 39.6C37 37.7 38.6 36.2
+                         40.5 36.2H45"
+                      fill="#BFDBFE" stroke="#1D4ED8" stroke-width="2.3"
+                      stroke-linecap="round" stroke-linejoin="round"/>
+                <!-- Pulgar doblado hacia la palma -->
+                <path d="M16 37.5C18.5 34.5 23 34 27 35.8L33 38.5C35.2 39.5
+                         36 42 34.8 44C33.6 46 31.2 46.6 29 45.6L21.5 42.5"
+                      fill="#BFDBFE" stroke="#1D4ED8" stroke-width="2.3"
+                      stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+            <span id="hud-text" class="hud__text">
+              Listo para el siguiente estudiante
+            </span>
+            <span id="hud-countdown" class="hud__countdown" hidden></span>
+          </div>
+          <div class="live__controls">
+            <button id="scanner-next" class="btn btn--next" type="button">
+              Siguiente estudiante &rarr;
+              <kbd class="kbd">Espacio</kbd>
+            </button>
+          </div>
+        </div>
       </div>
     </section>
     <section class="kpis" aria-label="Indicadores rápidos">
@@ -106,6 +163,9 @@
             <option value="denied">Accesos denegados</option>
             <option value="spoof">Intentos de fraude</option>
           </select>
+          <select id="session-filter" aria-label="Filtrar por sesión">
+            <option value="">Todas las sesiones</option>
+          </select>
           <label class="switch">
             <input id="auto-refresh" type="checkbox" checked>
             <span class="switch__track" aria-hidden="true"></span>
@@ -121,12 +181,13 @@
           <table>
             <thead>
               <tr>
-                <th style="width:17%">Fecha y hora</th>
-                <th style="width:18%">Estado</th>
-                <th style="width:19%">Identidad</th>
-                <th style="width:16%">Coincidencia</th>
-                <th style="width:9%">Latencia</th>
-                <th style="width:21%">Detalle</th>
+                <th style="width:15%">Fecha y hora</th>
+                <th style="width:12%">Sesión</th>
+                <th style="width:17%">Estado</th>
+                <th style="width:17%">Identidad</th>
+                <th style="width:13%">Coincidencia</th>
+                <th style="width:8%">Latencia</th>
+                <th style="width:18%">Detalle</th>
               </tr>
             </thead>
             <tbody id="audit-body"></tbody>
@@ -153,6 +214,63 @@
       </div>
     </section>
   </main>
+
+  <!-- Modal: configurar sesión de asistencia -->
+  <dialog id="session-modal" class="modal modal--sm">
+    <form id="session-form" novalidate>
+      <header class="modal__head">
+        <h2>Iniciar toma de asistencia</h2>
+        <button type="button" class="icon-btn" id="session-close"
+                aria-label="Cerrar">&times;</button>
+      </header>
+
+      <div class="modal__body">
+        <label class="field">
+          <span>Semana</span>
+          <select id="session-week" aria-label="Seleccionar semana">
+            <option value="1">Semana 1</option>
+            <option value="2">Semana 2</option>
+            <option value="3">Semana 3</option>
+            <option value="4">Semana 4</option>
+            <option value="5">Semana 5</option>
+            <option value="6">Semana 6</option>
+            <option value="7">Semana 7</option>
+            <option value="8">Semana 8</option>
+            <option value="9">Semana 9</option>
+            <option value="10">Semana 10</option>
+            <option value="11">Semana 11</option>
+            <option value="12">Semana 12</option>
+            <option value="13">Semana 13</option>
+            <option value="14">Semana 14</option>
+            <option value="15">Semana 15</option>
+            <option value="16">Semana 16</option>
+          </select>
+        </label>
+
+        <div class="field">
+          <span>Tipo de sesión</span>
+          <div class="segmented" role="radiogroup"
+               aria-label="Tipo de sesión">
+            <button type="button" id="seg-teoria"
+                    class="segmented__btn segmented__btn--active"
+                    data-type="Teoría" role="radio"
+                    aria-checked="true">Teoría</button>
+            <button type="button" id="seg-practica"
+                    class="segmented__btn"
+                    data-type="Práctica" role="radio"
+                    aria-checked="false">Práctica</button>
+          </div>
+        </div>
+      </div>
+
+      <footer class="modal__foot">
+        <button type="button" id="session-cancel"
+                class="btn btn--ghost">Cancelar</button>
+        <button type="submit" id="session-start-btn"
+                class="btn btn--primary">Encender cámara e iniciar</button>
+      </footer>
+    </form>
+  </dialog>
 
   <!-- Modal: matricular estudiante -->
   <dialog id="enroll-modal" class="modal">

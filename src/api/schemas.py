@@ -33,6 +33,7 @@ class AccessStatsOut(BaseModel):
     spoof: int
     alerts: int
     avg_latency_ms: float | None = None
+    sessions: list[str] = Field(default_factory=list)
 
 
 class EnrollmentResponse(BaseModel):
@@ -54,4 +55,7 @@ class AccessLogOut(BaseModel):
     reason: str | None = None
     latency_ms: float | None = None
     is_alert: bool = False
+    session_week: int | None = None
+    session_type: str | None = None
+    session_label: str | None = None
     timestamp: datetime

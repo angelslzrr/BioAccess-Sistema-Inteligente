@@ -16,6 +16,7 @@ from enum import Enum
 from typing import Any
 
 from src.config import Settings
+from src.core.events import ClassSession
 from src.core.singleton import SingletonMeta
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,7 @@ class ScannerService(metaclass=SingletonMeta):
         self._seq = 0
         self._pipeline: Any = None
         self._engine: Any = None
+        self._session: ClassSession | None = None
         self._error: str | None = None
 
     # ------------------------------------------------------------------
@@ -69,11 +71,12 @@ class ScannerService(metaclass=SingletonMeta):
         thread = self._thread
         return thread is not None and thread.is_alive()
 
-    def start(self) -> dict[str, Any]:
+    def start(self, session: ClassSession | None = None) -> dict[str, Any]:
         """Arranca el hilo y espera a que la camara este lista."""
         with self._lifecycle:
             if self.is_running:
                 return self.status()
+            self._session = session
             self._stop.clear()
             self._ready.clear()
             self._error = None
@@ -91,7 +94,15 @@ class ScannerService(metaclass=SingletonMeta):
         """Detiene el hilo y libera la webcam antes de responder."""
         with self._lifecycle:
             self._shutdown_locked()
+            self._session = None
             return self.status()
+
+    def next_student(self) -> dict[str, Any]:
+        """Fuerza el paso inmediato al siguiente estudiante."""
+        engine = self._engine
+        if engine is not None:
+            engine.skip_to_next()
+        return self.status()
 
     def _shutdown_locked(self) -> None:
         self._stop.set()
@@ -111,12 +122,26 @@ class ScannerService(metaclass=SingletonMeta):
             state = ScannerState.PAUSED
         else:
             state = ScannerState.ACTIVE
+        engine = self._engine
+        if state in (ScannerState.ACTIVE, ScannerState.PAUSED) and (
+            engine is not None
+        ):
+            ui = engine.ui_snapshot()
+        else:
+            ui = {"ui_state": "waiting", "user_name": None, "countdown": None}
+        session = self._session
         return {
             "state": state.value,
             "active": state in (ScannerState.ACTIVE, ScannerState.PAUSED),
             "paused": state is ScannerState.PAUSED,
             "error": self._error,
             "detector": self._settings.face_detector,
+            "ui_state": ui["ui_state"],
+            "user_name": ui["user_name"],
+            "countdown": ui["countdown"],
+            "session_week": session.week if session else None,
+            "session_type": session.session_type if session else None,
+            "session_label": session.label if session else None,
         }
 
     # ------------------------------------------------------------------
@@ -177,16 +202,20 @@ class ScannerService(metaclass=SingletonMeta):
             settings = self._settings
             self._pipeline = build_pipeline(settings, use_db=True)
             bus = build_event_bus(settings, persist=True)
+            registered_ids = self._load_session_registered_ids()
             self._engine = AccessEngine(
                 self._pipeline,
                 bus,
                 cooldown_seconds=settings.event_cooldown_seconds,
                 granted_pause_seconds=settings.granted_pause_seconds,
+                session=self._session,
+                registered_user_ids=registered_ids,
             )
             hud = CameraPreview(
                 StatusTracker(
                     granted_hold_seconds=settings.granted_pause_seconds
-                )
+                ),
+                draw_banner=False,
             )
             try:
                 capture = open_camera(settings.camera_index)
@@ -222,6 +251,23 @@ class ScannerService(metaclass=SingletonMeta):
             encoded, buffer = cv2.imencode(".jpg", frame, params)
             if encoded:
                 self._publish(buffer.tobytes())
+
+    def _load_session_registered_ids(self) -> set[str]:
+        """Carga los estudiantes ya registrados en la sesion actual."""
+        session = self._session
+        if session is None:
+            return set()
+        try:
+            from src.database.repositories.access_log_repository import (
+                AccessLogRepository,
+            )
+
+            return AccessLogRepository().get_registered_user_ids(session.label)
+        except Exception as exc:  # noqa: BLE001 - no bloquear inicio
+            logger.warning(
+                "No se pudieron cargar asistencias previas: %s", exc
+            )
+            return set()
 
     def _cleanup(self, capture: Any, bus: Any) -> None:
         """Libera webcam, modelos y bus aunque algo haya fallado."""

@@ -26,6 +26,23 @@ def _new_id() -> str:
     return uuid4().hex
 
 
+def format_session_label(week: int, session_type: str) -> str:
+    """Genera la etiqueta corta de sesion (ej. ``S12 · Práctica``)."""
+    return f"S{week} · {session_type}"
+
+
+@dataclass(frozen=True, slots=True)
+class ClassSession:
+    """Sesion de clase universitaria (semana 1-16 + Teoria/Practica)."""
+
+    week: int
+    session_type: str
+
+    @property
+    def label(self) -> str:
+        return format_session_label(self.week, self.session_type)
+
+
 @dataclass(frozen=True, slots=True)
 class AccessEvent:
     """Evento inmutable "rostro validado / rechazado".
@@ -41,6 +58,9 @@ class AccessEvent:
     liveness_score: float | None = None
     reason: str | None = None
     latency_ms: float | None = None
+    session_week: int | None = None
+    session_type: str | None = None
+    session_label: str | None = None
     event_id: str = field(default_factory=_new_id)
     timestamp: datetime = field(default_factory=_utc_now)
 
@@ -64,5 +84,8 @@ class AccessEvent:
             "reason": self.reason,
             "latency_ms": self.latency_ms,
             "is_alert": self.is_alert,
+            "session_week": self.session_week,
+            "session_type": self.session_type,
+            "session_label": self.session_label,
             "timestamp": self.timestamp,
         }
