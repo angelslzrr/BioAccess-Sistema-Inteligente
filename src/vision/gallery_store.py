@@ -1,4 +1,4 @@
-"""Galeria local de embeddings en JSON (sin fotos crudas, privacidad).
+﻿"""Galeria local de embeddings en JSON (sin fotos crudas, privacidad).
 
 Sirve para probar con la camara sin depender de MongoDB. Cada usuario
 puede tener varios embeddings (distintas poses / luces).
@@ -9,10 +9,15 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any, Protocol
 
 import numpy as np
 
 from src.vision.models import Embedding, GalleryEntry
+
+
+class GalleryRepository(Protocol):
+    def get_gallery(self) -> list[dict[str, Any]]: ...
 
 
 class LocalGalleryStore:
@@ -66,3 +71,27 @@ class LocalGalleryStore:
         self._path.write_text(
             json.dumps(payload, ensure_ascii=False), encoding="utf-8"
         )
+
+
+class MongoGalleryStore:
+    """Carga la galeria desde MongoDB (fuente principal del motor).
+
+    Depende solo del metodo ``get_gallery`` del repositorio de usuarios
+    (DIP), por lo que no importa ``pymongo`` directamente.
+    """
+
+    def __init__(self, repository: GalleryRepository) -> None:
+        self._repository = repository
+
+    def load(self) -> list[GalleryEntry]:
+        entries: list[GalleryEntry] = []
+        for user in self._repository.get_gallery():
+            for vector in user.get("embeddings", []):
+                entries.append(
+                    GalleryEntry(
+                        user_id=str(user["id"]),
+                        full_name=str(user["full_name"]),
+                        embedding=np.asarray(vector, dtype=np.float32),
+                    )
+                )
+        return entries

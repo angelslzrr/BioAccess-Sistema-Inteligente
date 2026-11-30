@@ -47,11 +47,21 @@ class UserRepository(BaseRepository):
         )
 
     def list_users(self, skip: int = 0, limit: int = 50) -> list[Document]:
-        cursor = (
-            self.collection.find({}, {"embeddings": 0})
-            .sort("full_name", ASCENDING)
-            .skip(skip)
-            .limit(limit)
+        """Lista usuarios sin vectores, con ``embeddings_count``."""
+        cursor = self.collection.aggregate(
+            [
+                {"$sort": {"full_name": ASCENDING}},
+                {"$skip": skip},
+                {"$limit": limit},
+                {
+                    "$addFields": {
+                        "embeddings_count": {
+                            "$size": {"$ifNull": ["$embeddings", []]}
+                        }
+                    }
+                },
+                {"$project": {"embeddings": 0}},
+            ]
         )
         return [doc for doc in map(self.serialize, cursor) if doc]
 

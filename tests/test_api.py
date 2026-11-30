@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
+import numpy as np
 import pytest
 
 pytest.importorskip("fastapi")
@@ -20,11 +21,21 @@ from src.database.repositories.user_repository import (  # noqa: E402
 )
 
 
+class _FakeEnroller:
+    """Sustituye al pipeline de vision (sin modelos en pruebas)."""
+
+    def extract_embedding(self, image_bytes: bytes) -> np.ndarray:
+        return np.full(128, 0.0884, dtype=np.float32)
+
+
 @pytest.fixture
 def client(
     settings: Settings, mongo_connection: MongoConnection
 ) -> Iterator[TestClient]:
     app = create_app(settings)
+    app.dependency_overrides[dependencies.get_enrollment_service] = (
+        _FakeEnroller
+    )
     app.dependency_overrides[dependencies.get_app_settings] = (
         lambda: settings
     )

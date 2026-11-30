@@ -18,9 +18,14 @@ from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from src import __version__
+from src.api.dependencies import close_enrollment_service
 from src.api.routers import access_logs, health, users
 from src.config import Settings, get_settings
 from src.database.connection import MongoConnection
+from src.database.repositories.access_log_repository import (
+    AccessLogRepository,
+)
+from src.database.repositories.user_repository import UserRepository
 
 logger = logging.getLogger(__name__)
 
@@ -31,10 +36,21 @@ FRONTEND_DIR: Path = Path(__file__).resolve().parents[2] / "frontend"
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Arranque/apagado ordenado de recursos compartidos."""
     logger.info("BioAccess API iniciando...")
+    _ensure_indexes()
     yield
+    close_enrollment_service()
     if MongoConnection.has_instance():
         MongoConnection().close()
     logger.info("BioAccess API detenida.")
+
+
+def _ensure_indexes() -> None:
+    """Crea indices (codigo unico); tolera MongoDB apagado al inicio."""
+    try:
+        UserRepository().ensure_indexes()
+        AccessLogRepository().ensure_indexes()
+    except Exception as exc:  # noqa: BLE001 - la API debe arrancar igual
+        logger.warning("No se crearon indices en MongoDB: %s", exc)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

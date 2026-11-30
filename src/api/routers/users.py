@@ -1,4 +1,4 @@
-"""CRUD de usuarios y enrolamiento biometrico (US-03, Escenario 1)."""
+﻿"""CRUD de usuarios y enrolamiento biometrico (US-03, Escenario 1)."""
 
 from __future__ import annotations
 
@@ -14,15 +14,19 @@ from fastapi import (
     UploadFile,
     status,
 )
+from fastapi.concurrency import run_in_threadpool
 from pymongo.errors import DuplicateKeyError
 
-from src.api.dependencies import get_user_repository
+from src.api.dependencies import get_enrollment_service, get_user_repository
+from src.api.enrollment import EnrollmentError, EnrollmentService
 from src.api.schemas import EnrollmentResponse, UserOut
 from src.database.repositories.user_repository import UserRepository
+from src.vision.mediapipe_runtime import ModelNotFoundError
 
 router = APIRouter(prefix="/api/users", tags=["users"])
 
 UserRepo = Annotated[UserRepository, Depends(get_user_repository)]
+Enroller = Annotated[EnrollmentService, Depends(get_enrollment_service)]
 
 ALLOWED_IMAGE_TYPES: frozenset[str] = frozenset({"image/jpeg", "image/png"})
 MAX_IMAGE_BYTES: int = 5 * 1024 * 1024
@@ -58,16 +62,16 @@ def delete_user(user_id: str, repo: UserRepo) -> None:
 )
 async def enroll_user(
     repo: UserRepo,
+    service: Enroller,
     student_code: Annotated[str, Form(min_length=3, max_length=20)],
     full_name: Annotated[str, Form(min_length=3, max_length=80)],
     photo: Annotated[UploadFile, File(description="Foto frontal")],
     email: Annotated[str | None, Form()] = None,
 ) -> EnrollmentResponse:
-    """Registra al estudiante y (en la iteracion 2) su embedding.
+    """Enrola al estudiante con el pipeline real de vision.
 
-    TODO(iteracion-2): decodificar la imagen con ``cv2.imdecode``,
-    detectar/alinear el rostro, extraer el embedding con el
-    ``FaceEncoderStrategy`` y guardarlo. La foto cruda NO se persiste.
+    Decodifica la foto, detecta y alinea el rostro, extrae el embedding
+    SFace y lo guarda en MongoDB. La foto cruda NO se persiste.
     """
     if photo.content_type not in ALLOWED_IMAGE_TYPES:
         raise HTTPException(
@@ -78,15 +82,35 @@ async def enroll_user(
         raise HTTPException(
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Imagen invalida"
         )
+    if repo.find_by_student_code(student_code) is not None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Codigo de estudiante ya registrado"
+        )
     try:
-        user_id = repo.create(student_code, full_name, email=email)
+        embedding = await run_in_threadpool(
+            service.extract_embedding, image_bytes
+        )
+    except EnrollmentError as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)
+        ) from exc
+    except ModelNotFoundError as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)
+        ) from exc
+    try:
+        user_id = repo.create(
+            student_code,
+            full_name.strip(),
+            email=email,
+            embeddings=[embedding.tolist()],
+        )
     except DuplicateKeyError as exc:
         raise HTTPException(
             status.HTTP_409_CONFLICT, "Codigo de estudiante ya registrado"
         ) from exc
-
     return EnrollmentResponse(
         user_id=user_id,
-        embeddings_stored=0,
-        message="Usuario creado. Extraccion de embeddings pendiente.",
+        embeddings_stored=1,
+        message="Estudiante matriculado con su vector facial.",
     )

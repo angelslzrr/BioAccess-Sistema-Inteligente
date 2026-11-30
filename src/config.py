@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     match_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
     gallery_path: str = "data/gallery.json"
     event_cooldown_seconds: float = Field(default=3.0, ge=0.0)
+    # Pausa tras un ACCESO CONCEDIDO (sin duplicar asistencias).
+    granted_pause_seconds: float = Field(default=7.0, ge=0.0)
 
     # --- IoT / Arduino ---
     serial_port: str = "COM3"

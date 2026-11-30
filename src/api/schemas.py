@@ -23,6 +23,16 @@ class UserOut(BaseModel):
     email: str | None = None
     is_active: bool = True
     created_at: datetime | None = None
+    embeddings_count: int = 0
+
+
+class AccessStatsOut(BaseModel):
+    total: int
+    granted: int
+    denied: int
+    spoof: int
+    alerts: int
+    avg_latency_ms: float | None = None
 
 
 class EnrollmentResponse(BaseModel):

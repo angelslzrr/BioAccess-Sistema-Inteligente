@@ -27,6 +27,7 @@ from src.core.subscribers import (
 from src.iot.serial_controller import SerialController
 
 if TYPE_CHECKING:
+    from src.vision.models import GalleryEntry
     from src.vision.pipeline import VisionPipeline
 
 logger = logging.getLogger("bioaccess")
@@ -75,9 +76,9 @@ def build_pipeline(
     settings: Settings,
     detector: str | None = None,
     liveness: str | None = None,
+    use_db: bool = True,
 ) -> VisionPipeline:
-    """Composition root de vision: Strategy + galeria local."""
-    from src.vision.gallery_store import LocalGalleryStore
+    """Composition root de vision: Strategy + galeria (Mongo/JSON)."""
     from src.vision.matcher import EmbeddingMatcher
     from src.vision.pipeline import VisionPipeline
     from src.vision.registry import (
@@ -100,15 +101,50 @@ def build_pipeline(
             create_metric(settings.similarity_metric),
         ),
     )
-    gallery = LocalGalleryStore(settings.gallery_path).load()
+    gallery = load_gallery(settings, use_db)
     if not gallery:
         logger.warning(
-            "Galeria vacia (%s): todos seran DENIED. Enrole con "
-            "--enroll \"Nombre\".",
-            settings.gallery_path,
+            "Galeria vacia: todos seran DENIED. Matricule desde el "
+            "dashboard o use --enroll \"Nombre\"."
         )
     pipeline.load_gallery(gallery)
     return pipeline
+
+
+def load_gallery(settings: Settings, use_db: bool) -> list[GalleryEntry]:
+    """MongoDB es la fuente principal; el JSON solo es respaldo.
+
+    Con ``--no-db`` se usa solo ``data/gallery.json``. Si MongoDB no
+    responde se avisa y se recurre al JSON para no frenar el motor.
+    """
+    from src.vision.gallery_store import LocalGalleryStore
+
+    if use_db:
+        try:
+            from src.database.repositories.user_repository import (
+                UserRepository,
+            )
+            from src.vision.gallery_store import MongoGalleryStore
+
+            entries = MongoGalleryStore(UserRepository()).load()
+            logger.info(
+                "Galeria cargada desde MongoDB: %d embeddings.",
+                len(entries),
+            )
+            return entries
+        except Exception as exc:  # noqa: BLE001 - respaldo local
+            logger.warning(
+                "MongoDB no disponible (%s). Usando respaldo %s.",
+                exc,
+                settings.gallery_path,
+            )
+    entries = LocalGalleryStore(settings.gallery_path).load()
+    logger.info(
+        "Galeria cargada desde %s: %d embeddings.",
+        settings.gallery_path,
+        len(entries),
+    )
+    return entries
 
 
 def run_camera(
@@ -117,20 +153,28 @@ def run_camera(
     persist: bool = True,
     detector: str | None = None,
     liveness: str | None = None,
+    use_db: bool = True,
 ) -> None:
     """Arranca el motor con camara real (con o sin ventana OpenCV)."""
     from src.core.engine import AccessEngine
     from src.vision.mediapipe_runtime import release_analyzer
 
-    pipeline = build_pipeline(settings, detector, liveness)
+    pipeline = build_pipeline(settings, detector, liveness, use_db)
     window = None
     if preview:
-        from src.ui.preview import CameraPreview
+        from src.ui.preview import CameraPreview, StatusTracker
 
-        window = CameraPreview()
+        window = CameraPreview(
+            StatusTracker(
+                granted_hold_seconds=settings.granted_pause_seconds
+            )
+        )
     with build_event_bus(settings, persist=persist) as bus:
         engine = AccessEngine(
-            pipeline, bus, cooldown_seconds=settings.event_cooldown_seconds
+            pipeline,
+            bus,
+            cooldown_seconds=settings.event_cooldown_seconds,
+            granted_pause_seconds=settings.granted_pause_seconds,
         )
         try:
             engine.run(settings.camera_index, on_frame=window)
@@ -193,7 +237,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--camera",
         action="store_true",
-        help="Prueba con webcam y ventana OpenCV (no persiste en MongoDB).",
+        help="Webcam con ventana OpenCV (usa MongoDB salvo --no-db).",
     )
     parser.add_argument(
         "--mock-iot",
@@ -223,7 +267,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--no-db",
         action="store_true",
-        help="No registrar eventos en MongoDB.",
+        help="Sin MongoDB: galeria desde data/gallery.json y sin "
+        "registrar eventos.",
     )
     return parser.parse_args()
 
@@ -245,9 +290,10 @@ def main() -> None:
         run_camera(
             settings,
             preview=True,
-            persist=False,
+            persist=not args.no_db,
             detector=args.detector,
             liveness=args.liveness,
+            use_db=not args.no_db,
         )
     else:
         run_camera(
@@ -255,6 +301,7 @@ def main() -> None:
             persist=not args.no_db,
             detector=args.detector,
             liveness=args.liveness,
+            use_db=not args.no_db,
         )
 
 

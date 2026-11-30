@@ -114,10 +114,13 @@ class AccessEngine:
         event_bus: EventBus,
         cooldown_seconds: float = 3.0,
         policy: AccessDecisionPolicy | None = None,
+        granted_pause_seconds: float = 0.0,
     ) -> None:
         self._pipeline = pipeline
         self._bus = event_bus
         self._cooldown = cooldown_seconds
+        self._granted_pause = granted_pause_seconds
+        self._paused_until = 0.0
         self._policy = policy or AccessDecisionPolicy()
         self._last_key: tuple[AccessStatus, str | None] | None = None
         self._last_time = 0.0
@@ -128,6 +131,9 @@ class AccessEngine:
 
     def process_frame_report(self, frame: Frame) -> FrameReport:
         """Como :meth:`process_frame` pero con el detalle del frame."""
+        if time.monotonic() < self._paused_until:
+            # Pausa tras ACCESO CONCEDIDO: no se procesa ni se registra.
+            return FrameReport(VisionResult(face=None), 0.0, None)
         started = time.perf_counter()
         result = self._pipeline.process(frame)
         pipeline_ms = (time.perf_counter() - started) * 1000.0
@@ -136,6 +142,8 @@ class AccessEngine:
             return FrameReport(result, pipeline_ms, None)
         self._pipeline.reset_liveness()
         self._bus.publish(event)  # incluye el camino SYNC (Arduino)
+        if event.is_granted and self._granted_pause > 0:
+            self._paused_until = time.monotonic() + self._granted_pause
         total_ms = (time.perf_counter() - started) * 1000.0
         return FrameReport(result, total_ms, event)
 
