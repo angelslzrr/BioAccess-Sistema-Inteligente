@@ -43,6 +43,9 @@ class FrameReport:
 FrameCallback = Callable[[Frame, FrameReport], bool]
 """Se invoca por frame; devolver ``True`` detiene el motor."""
 
+UiStateCallback = Callable[[str, str | None], None]
+"""Se invoca al cambiar el estado en vivo (espera, 3 dedos, duplicado)."""
+
 
 def open_camera(camera_index: int = 0) -> Any:
     """Abre la webcam a 640x480 (menos pixeles = menos latencia en CPU).
@@ -124,6 +127,7 @@ class AccessEngine:
         no_face_release_frames: int = 6,
         min_pause_seconds: float = 1.0,
         failed_hold_seconds: float = 3.5,
+        on_ui_state_change: UiStateCallback | None = None,
     ) -> None:
         self._pipeline = pipeline
         self._bus = event_bus
@@ -149,6 +153,8 @@ class AccessEngine:
         self._ui_state = "waiting"
         self._hold_state: str | None = None
         self._ui_user_name: str | None = None
+        self._on_ui_state_change = on_ui_state_change
+        self._last_iot_ui: tuple[str, str | None] = ("waiting", None)
 
     @property
     def is_paused(self) -> bool:
@@ -180,6 +186,32 @@ class AccessEngine:
             self._last_key = None
             self._last_time = 0.0
         self._pipeline.reset_liveness()
+        self._notify_ui_state("waiting")
+
+    def _notify_ui_state(
+        self, state: str, user_name: str | None = None
+    ) -> None:
+        """Sincroniza estados en vivo (espera, 3 dedos, duplicado) con IoT."""
+        normalized = "waiting" if state == "blink" else state
+        key = (normalized, user_name)
+        with self._state_lock:
+            if key == self._last_iot_ui:
+                return
+            self._last_iot_ui = key
+        callback = self._on_ui_state_change
+        if callback is None:
+            return
+        if normalized in ("waiting", "three_fingers", "already_registered"):
+            try:
+                callback(normalized, user_name)
+            except Exception as exc:  # noqa: BLE001 - no frenar vision
+                logger.warning("Error sincronizando estado IoT: %s", exc)
+
+    def _mark_iot_state(
+        self, state: str, user_name: str | None = None
+    ) -> None:
+        with self._state_lock:
+            self._last_iot_ui = (state, user_name)
 
     def _clear_hold_locked(self) -> None:
         self._paused_until = 0.0
@@ -208,11 +240,18 @@ class AccessEngine:
 
     def _handle_pause(self, frame: Frame, now: float) -> bool:
         """Gestiona la pausa activa. Devuelve ``True`` si sigue pausado."""
+        released = False
         with self._state_lock:
             if now >= self._paused_until:
                 if self._hold_state is not None:
                     self._clear_hold_locked()
-                return False
+                    released = True
+                else:
+                    return False
+        if released:
+            self._notify_ui_state("waiting")
+            return False
+        with self._state_lock:
             can_release = (
                 self._hold_state in ("granted", "already_registered")
                 and (now - self._paused_at) >= self._min_pause
@@ -222,18 +261,19 @@ class AccessEngine:
                 self._no_face_streak += 1
                 if self._no_face_streak >= self._no_face_release:
                     self._clear_hold_locked()
-                    return True
+                    released = True
+            if released:
+                self._notify_ui_state("waiting")
+                return True
         elif can_release:
             with self._state_lock:
                 self._no_face_streak = 0
         return True
 
     def _update_scanning_ui(self, result: VisionResult) -> None:
-        with self._state_lock:
-            if not result.has_face:
-                self._ui_state = "waiting"
-                self._ui_user_name = None
-                return
+        if not result.has_face:
+            new_state = "waiting"
+        else:
             liveness = result.liveness
             reason = (
                 liveness.reason.lower()
@@ -244,9 +284,14 @@ class AccessEngine:
                 liveness is not None
                 and (liveness.strategy == "three_fingers" or "dedos" in reason)
             ):
-                self._ui_state = "three_fingers"
+                new_state = "three_fingers"
             else:
-                self._ui_state = "blink"
+                new_state = "blink"
+        with self._state_lock:
+            self._ui_state = new_state
+            if new_state == "waiting":
+                self._ui_user_name = None
+        self._notify_ui_state(new_state)
 
     def _stamp_session(self, event: AccessEvent) -> AccessEvent:
         if self._session is None:
@@ -287,6 +332,7 @@ class AccessEngine:
                 self._granted_pause,
                 self._clock(),
             )
+            self._notify_ui_state("already_registered", event.full_name)
             return FrameReport(
                 result,
                 pipeline_ms,
@@ -300,6 +346,7 @@ class AccessEngine:
         if event.is_granted:
             if self._deduplicate and event.user_id is not None:
                 self._registered_users.add(event.user_id)
+            self._mark_iot_state("granted", event.full_name)
             self._enter_hold(
                 "granted",
                 event.full_name,
@@ -307,6 +354,7 @@ class AccessEngine:
                 self._clock(),
             )
         else:
+            self._mark_iot_state("failed", None)
             self._enter_hold("failed", None, self._failed_hold, self._clock())
         total_ms = (time.perf_counter() - started) * 1000.0
         return FrameReport(result, total_ms, event)

@@ -24,8 +24,8 @@ ARDUINO_BOOT_DELAY_S: float = 2.0
 
 
 def build_transport(settings: Settings) -> SerialTransport:
-    """Fabrica el transporte segun ``SERIAL_MOCK``."""
-    if settings.serial_mock:
+    """Fabrica el transporte segun ``SERIAL_MOCK`` y ``SERIAL_PORT``."""
+    if settings.serial_mock or not settings.serial_port.strip():
         return MockSerialTransport()
     return PySerialTransport(
         port=settings.serial_port,
@@ -47,9 +47,11 @@ class SerialController(metaclass=SingletonMeta):
         transport: SerialTransport | None = None,
         settings: Settings | None = None,
         boot_delay_s: float | None = None,
+        fallback_to_mock: bool = True,
     ) -> None:
         self._settings = settings or get_settings()
         self._transport = transport or build_transport(self._settings)
+        self._fallback_to_mock = fallback_to_mock
         is_mock = isinstance(self._transport, MockSerialTransport)
         default_delay = 0.0 if is_mock else ARDUINO_BOOT_DELAY_S
         self._boot_delay_s = (
@@ -73,19 +75,42 @@ class SerialController(metaclass=SingletonMeta):
     # Conexion
     # ------------------------------------------------------------------
     def connect(self) -> bool:
-        """Abre el puerto. Devuelve ``False`` si falla (no lanza)."""
+        """Abre el puerto. Si falla el real, cae a MockSerialTransport."""
         with self._lock:
             if self._transport.is_open:
                 return True
             try:
                 self._transport.open()
             except SerialTransportError as exc:
+                if self._fallback_to_mock and not self.is_mock:
+                    logger.warning(
+                        "Arduino no disponible en %s (%s). "
+                        "Usando transporte simulado (MockSerialTransport).",
+                        self._settings.serial_port,
+                        exc,
+                    )
+                    self._transport = MockSerialTransport()
+                    self._transport.open()
+                    self._boot_delay_s = 0.0
+                    return True
                 logger.error("Conexion serial fallida: %s", exc)
                 return False
             if self._boot_delay_s > 0:
                 time.sleep(self._boot_delay_s)
+            if not self.is_mock:
+                self._send_boot_ready_locked()
             logger.info("Arduino conectado (mock=%s).", self.is_mock)
             return True
+
+    def _send_boot_ready_locked(self) -> None:
+        """Envia el estado inicial ``W:Listo`` tras el reinicio DTR."""
+        frame = encode_command(SerialCommand.WAITING, "Listo")
+        try:
+            self._transport.write(frame)
+        except SerialTransportError as exc:
+            logger.warning(
+                "No se pudo enviar estado inicial W:Listo: %s", exc
+            )
 
     def disconnect(self) -> None:
         with self._lock:
@@ -109,11 +134,20 @@ class SerialController(metaclass=SingletonMeta):
                 self._transport.close()
                 return False
 
+    def show_waiting(self, message: str = "Listo") -> bool:
+        return self.send(SerialCommand.WAITING, message)
+
     def show_idle(self) -> bool:
         return self.send(SerialCommand.IDLE)
 
     def show_granted(self, display_name: str) -> bool:
         return self.send(SerialCommand.GRANTED, f"Hola {display_name}")
+
+    def show_already_registered(self, display_name: str) -> bool:
+        return self.send(SerialCommand.ALREADY_REGISTERED, display_name)
+
+    def show_three_fingers(self) -> bool:
+        return self.send(SerialCommand.THREE_FINGERS)
 
     def show_denied(self, reason: str = "No reconocido") -> bool:
         return self.send(SerialCommand.DENIED, reason)

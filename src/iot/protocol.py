@@ -23,13 +23,16 @@ _FORBIDDEN_CHARS: frozenset[str] = frozenset({"\n", "\r", FRAME_SEPARATOR})
 
 
 class SerialCommand(str, Enum):
-    """Comandos soportados por ``bioaccess_controller.ino``."""
+    """Comandos soportados por ``bioaccess_iot.ino``."""
 
-    IDLE = "I"          # LED azul  - esperando / escaneando
-    GRANTED = "G"       # LED verde - acceso permitido
-    DENIED = "D"        # LED rojo  - acceso denegado
-    SPOOF = "F"         # LED rojo  - alerta de fraude (parpadeo)
-    PING = "P"          # Healthcheck -> el Arduino responde "PONG"
+    WAITING = "W"             # LED azul suave - listo / esperando
+    IDLE = "I"                # Alias historico de espera
+    GRANTED = "G"             # LED verde - acceso permitido
+    ALREADY_REGISTERED = "A"  # LED celeste - ya registrado en sesion
+    THREE_FINGERS = "3"       # LED amarillo - verificacion 3 dedos
+    DENIED = "D"              # LED rojo - acceso denegado
+    SPOOF = "F"               # LED rojo - alerta de fraude (parpadeo)
+    PING = "P"                # Healthcheck -> el Arduino responde "PONG"
 
 
 def sanitize_lcd_text(text: str, max_length: int = LCD_COLUMNS) -> str:

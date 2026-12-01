@@ -170,11 +170,15 @@ def run_camera(
             )
         )
     with build_event_bus(settings, persist=persist) as bus:
+        controller = SerialController(settings=settings)
+        controller.connect()
+        arduino_observer = ArduinoObserver(controller)
         engine = AccessEngine(
             pipeline,
             bus,
             cooldown_seconds=settings.event_cooldown_seconds,
             granted_pause_seconds=settings.granted_pause_seconds,
+            on_ui_state_change=arduino_observer.on_ui_state_change,
         )
         try:
             engine.run(settings.camera_index, on_frame=window)

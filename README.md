@@ -1,140 +1,151 @@
 # BioAccess — Sistema Inteligente de Control de Acceso y Asistencia
 
-Sistema de control de acceso con **reconocimiento facial (Face-ID)**, **antispoofing**
-(parpadeo / gesto de 3 dedos) e **IoT** (Arduino Uno + LED RGB + LCD 16x2), ejecutado
-100 % en **CPU** (Edge Computing). Especificación completa: [`docs/SPEC.md`](docs/SPEC.md).
+Sistema inteligente de control de acceso y registro de asistencia con **reconocimiento facial (Face-ID)**, **prueba de vida en 2 pasos (antispoofing)**, **dashboard web con video en vivo** e **integración IoT física con Arduino Uno**, ejecutado 100 % en **CPU** (Edge Computing).
 
-> **Estado:** Iteración 1 — *scaffolding* arquitectónico. La lógica pesada de ML
-> (Face Mesh, Hands, encoder de embeddings) y el dashboard completo están marcados
-> con `TODO(iteracion-N)`.
+Especificación del proyecto: [`docs/SPEC.md`](docs/SPEC.md).
 
 ---
 
-## 1. Arquitectura
+## 1. Características principales (Iteraciones 1–4)
+
+- **Reconocimiento facial en CPU:** Detección y alineación facial con **MediaPipe** (o Haar Cascades como estrategia alternativa) y extracción de embeddings vectoriales con **SFace** (OpenCV), comparados por similitud coseno. Por privacidad se almacenan embeddings en MongoDB, nunca fotos crudas.
+- **Prueba de vida en 2 pasos (`blink_then_fingers`):** Primero verifica parpadeo natural (*Eye Aspect Ratio* con MediaPipe Face Mesh). Si no se detecta a tiempo o hay ambigüedad, escala automáticamente a verificación adicional mediante el gesto de **3 dedos** (MediaPipe Hands).
+- **Sesiones de clase con deduplicación:** Soporte para sesiones universitarias (**Semana 1–16** + **Teoría / Práctica**), garantizando **registro único por estudiante** en cada sesión (si vuelve a pasar, se muestra como *Ya registrado* sin duplicar en MongoDB).
+- **Dashboard web institucional:** Servido por FastAPI en `/dashboard` con streaming de video en vivo (**MJPEG**), HUD interactivo, enrolamiento de estudiantes, filtro de auditoría por sesión y botón de paso rápido al siguiente estudiante.
+- **Integración IoT real + fallback automático:** Control físico de LED RGB y pantalla LCD 16x2 I2C vía USB Serial (`COM8`, `9600` baudios) con sincronización en vivo de todos los estados. Si el Arduino no está conectado o el puerto falla, registra un *warning* y cae automáticamente a modo simulado (`MockSerialTransport`) para que la cámara y el dashboard nunca se detengan.
+
+---
+
+## 2. Arquitectura, patrones y stack
 
 ```mermaid
 flowchart LR
     CAM["Cámara"] --> VP["VisionPipeline<br/>(Strategy)"]
-    VP --> POL["AccessDecisionPolicy"]
-    POL --> BUS["EventBus<br/>(Observer)"]
-    BUS -- SYNC --> ARD["ArduinoObserver"] --> SER["SerialController<br/>(Singleton)"] --> UNO["Arduino Uno<br/>LED + LCD"]
+    VP --> ENG["AccessEngine<br/>(Sesiones + HUD)"]
+    ENG --> BUS["EventBus<br/>(Observer)"]
+    BUS -- SYNC --> ARD["ArduinoObserver"] --> SER["SerialController<br/>(Singleton)"] --> UNO["Arduino Uno<br/>LED RGB + LCD I2C"]
     BUS -- ASYNC --> MON["MongoAccessLogObserver"] --> DB["MongoConnection<br/>(Singleton)"]
-    API["FastAPI"] --> DB
-    WEB["Dashboard web"] --> API
+    API["FastAPI + MJPEG"] --> ENG
+    API --> DB
+    WEB["Dashboard Web"] --> API
 ```
 
-| Patrón | Dónde | Propósito |
-|---|---|---|
-| **Singleton** | `src/core/singleton.py` → `SerialController`, `MongoConnection` | Un único puerto COM y un único pool de MongoDB por proceso (thread-safe). |
-| **Strategy** | `src/vision/interfaces.py`, `detectors/`, `liveness/`, `pipeline.py` | Intercambiar Haar / MediaPipe y parpadeo / 3 dedos sin tocar el pipeline. |
-| **Observer** | `src/core/event_bus.py`, `subscribers.py` | Desacoplar “rostro validado/rechazado” de Arduino (síncrono) y MongoDB (asíncrono, no bloquea FPS). |
-| Repository / Factory | `src/database/repositories/`, `src/vision/registry.py` | Acceso a datos encapsulado y creación de estrategias por nombre (OCP). |
+### Patrones de diseño aplicados
 
-### Estructura
+| Patrón | Ubicación | Propósito |
+|---|---|---|
+| **Singleton** | `src/core/singleton.py` → `SerialController`, `MongoConnection`, `ScannerService` | Garantiza un único dueño del puerto COM, un único pool de MongoDB y una sola instancia de webcam por proceso (thread-safe). |
+| **Strategy** | `src/vision/interfaces.py`, `detectors/`, `liveness/`, `encoders/`, `pipeline.py` | Permite intercambiar detectores (`mediapipe` / `haar`), vitalidad (`blink` / `three_fingers` / `blink_then_fingers`) y métricas sin modificar el pipeline. |
+| **Observer** | `src/core/event_bus.py`, `src/core/subscribers.py` | Desacopla los eventos de acceso de sus suscriptores: respuesta **síncrona** hacia Arduino (< 1 s) y persistencia **asíncrona** hacia MongoDB sin frenar los FPS. |
+| **Repository / Factory** | `src/database/repositories/`, `src/vision/registry.py` | Encapsula consultas a MongoDB e instancia estrategias por nombre respetando OCP y DIP. |
+
+### Stack tecnológico
+
+- **Backend y visión:** Python 3.10–3.12, OpenCV (`opencv-contrib-python` + SFace), MediaPipe, NumPy.
+- **API y dashboard:** FastAPI, Uvicorn, streaming MJPEG, HTML/CSS/JS institucional (`frontend/`).
+- **Base de datos:** MongoDB ejecutado en Docker (contenedor `mongo-dsi`) con `pymongo` (`mongomock` para pruebas).
+- **Hardware embebido:** Arduino Uno, `pyserial`, LED RGB cátodo común y LCD 16x2 I2C (`LiquidCrystal_I2C`).
+
+### Estructura del proyecto
 
 ```text
-BioAccess/
-├── arduino/bioaccess_controller/   # Sketch .ino (serial no bloqueante con millis())
-├── docs/SPEC.md                    # Especificación
-├── frontend/                       # Dashboard web (servido en /dashboard)
+BioAccess - Sistema Inteligente/
+├── arduino/bioaccess_iot/          # Firmware Arduino Uno (LED RGB + LCD 16x2 I2C)
+├── docs/SPEC.md                    # Especificación funcional y técnica
+├── frontend/                       # Dashboard web institucional (/dashboard)
+├── scripts/
+│   ├── download_models.py          # Descarga modelos locales (SFace / MediaPipe)
+│   └── test_arduino.py             # Prueba rápida de hardware sin cámara
 ├── src/
-│   ├── api/                        # FastAPI: health, usuarios/enrolamiento, auditoría
-│   ├── core/                       # Singleton, eventos, EventBus, motor y suscriptores
-│   ├── database/                   # MongoConnection + repositorios
-│   ├── iot/                        # Protocolo serial, transportes (real/mock), controlador
-│   ├── vision/                     # Interfaces Strategy, detectores, vitalidad, matcher
-│   ├── config.py                   # Configuración desde .env
-│   └── main.py                     # Punto de entrada del motor
-└── tests/                          # pytest (sin hardware ni MongoDB real)
+│   ├── api/                        # FastAPI, ScannerService (MJPEG) y endpoints REST
+│   ├── core/                       # Singleton, eventos, EventBus, AccessEngine y observers
+│   ├── database/                   # MongoConnection y repositorios (usuarios y logs)
+│   ├── iot/                        # Protocolo serial, transportes (real/mock) y controlador
+│   ├── ui/                         # HUD de vista previa y captura de enrolamiento
+│   ├── vision/                     # Estrategias (detección, vitalidad, SFace, matcher)
+│   ├── config.py                   # Configuración centralizada desde .env
+│   └── main.py                     # CLI del motor (cámara, simulación, enrolamiento)
+├── tests/                          # Suite pytest (100 % sin hardware ni MongoDB real)
+├── iniciar_bioaccess.bat           # Arranque en un clic (Docker + Uvicorn + navegador)
+└── requirements.txt
 ```
 
 ---
 
-## 2. Requisitos previos
+## 3. Conexiones de hardware (Arduino Uno)
 
-- **Python 3.10 – 3.12** (recomendado 3.11). MediaPipe aún no garantiza ruedas para
-  versiones más nuevas; en 3.13+ el resto del proyecto funciona, pero `mediapipe` se omite.
-- **MongoDB Community** local (o Docker: `docker run -d -p 27017:27017 mongo:7`).
-  *Opcional* para la iteración 1: las pruebas usan `mongomock`.
-- **Arduino IDE 2.x** (solo si vas a usar el hardware real).
+### Pinout físico
+
+| Componente | Pin del módulo | Pin Arduino Uno | Notas |
+|---|---|---|---|
+| **LED RGB (cátodo común)** | Cátodo común (`-`) | `GND` | Usar resistencias de 220 Ω en R, G y B (`HIGH` enciende, `LOW` apaga). |
+| **LED RGB** | Rojo (`R`) | `Pin 9` (PWM) | Canal rojo. |
+| **LED RGB** | Verde (`G`) | `Pin 10` (PWM) | Canal verde. |
+| **LED RGB** | Azul (`B`) | `Pin 11` (PWM) | Canal azul. |
+| **LCD 16x2 I2C** | `VCC` | `5V` | Alimentación del módulo PCF8574. |
+| **LCD 16x2 I2C** | `GND` | `GND` | Tierra común. |
+| **LCD 16x2 I2C** | `SDA` | `A4` | Datos I2C. |
+| **LCD 16x2 I2C** | `SCL` | `A5` | Reloj I2C. Dirección por defecto: **`0x27`** (cambiar a `0x3F` en el sketch si no muestra texto). |
+
+### Protocolo serial (`9600` baudios)
+
+Trama ASCII normalizada (sin tildes ni `ñ`) terminada en `\n`: `TIPO:MENSAJE`.
+
+| Comando | Estado | Color LED RGB | LCD Línea 1 | LCD Línea 2 |
+|---|---|---|---|---|
+| `W:` | Espera / listo | Azul suave fijo | `BioAccess Listo` | `Mire la camara` |
+| `3:` | Verificación adicional | Amarillo (Rojo + Verde) | `Verificacion` | `Muestre 3 dedos` |
+| `G:<Nombre>` | Acceso concedido | Verde | `Bienvenido` | `<Nombre>` (máx. 16 chars) |
+| `A:<Nombre>` | Ya registrado en sesión | Celeste (Verde + Azul) | `Ya registrado` | `<Nombre>` (máx. 16 chars) |
+| `D:<Motivo>` | Acceso denegado | Rojo fijo | `Acceso denegado` | `No registrado` |
+| `F:<Motivo>` | Falló prueba de vida / spoof | Rojo parpadeando 3x y fijo | `No verificado` | `Acuda al docente` |
+| `P` | Healthcheck (*ping*) | *(sin cambio)* | *(sin cambio)* | Responde `PONG` |
 
 ---
 
-## 3. Levantar el entorno virtual (venv)
+## 4. Guía rápida de ejecución
 
-### Windows (PowerShell)
+### Preparación inicial (una sola vez)
 
 ```powershell
-cd "BioAccess - Sistema Inteligente"
-py -3.11 -m venv .venv            # o: python -m venv .venv
+py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-# Si PowerShell bloquea el script:
-#   Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
-python -m pip install --upgrade pip
 pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
-### Linux / macOS
+Asegúrate de tener en `.env` el puerto de tu Arduino (por defecto `SERIAL_PORT=COM8`, `SERIAL_BAUDRATE=9600`, `SERIAL_MOCK=false`) y el contenedor de MongoDB creado en Docker (`docker run -d --name mongo-dsi -p 27017:27017 mongo:7`).
 
-```bash
-python3.11 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-cp .env.example .env
+### 1) Subir el firmware al Arduino Uno
+
+1. Abre [`arduino/bioaccess_iot/bioaccess_iot.ino`](arduino/bioaccess_iot/bioaccess_iot.ino) en **Arduino IDE**.
+2. Instala la librería **LiquidCrystal I2C** (de Frank de Brabander) desde el Gestor de Librerías.
+3. Selecciona la placa **Arduino Uno** y el puerto **`COM8`** (o el puerto asignado en tu PC).
+4. Sube el sketch y **cierra el Monitor Serial** antes de usar Python (para no bloquear el puerto COM).
+
+### 2) Probar el hardware sin abrir la cámara
+
+```powershell
+.\.venv\Scripts\python.exe scripts/test_arduino.py
 ```
 
-> En Linux, para acceder al puerto serial: `sudo usermod -aG dialout $USER` (y reiniciar sesión).
+El script espera ~2 s al reinicio DTR del Arduino Uno y recorre automáticamente todos los estados (`W:`, `3:`, `G:Angel`, `A:Angel`, `D:No registrado`, `F:Alerta` y vuelta a `W:`) con 2.5 s entre cada uno.
 
----
+### 3) Arrancar BioAccess en un clic
 
-## 4. Ejecutar
+Haz doble clic en [`iniciar_bioaccess.bat`](iniciar_bioaccess.bat) (o ejecútalo desde terminal). El script:
 
-| Acción | Comando |
-|---|---|
-| Pruebas unitarias | `pytest` |
-| Linter PEP-8 | `flake8 src tests` |
-| Demo extremo a extremo **sin cámara ni Arduino** | `python -m src.main --simulate --no-db` |
-| Demo guardando en MongoDB | `python -m src.main --simulate` |
-| API + dashboard | `uvicorn src.api.main:app --reload` → http://127.0.0.1:8000/docs y `/dashboard` |
-| Motor con cámara (iteración 2) | `python -m src.main` |
+1. Enciende el contenedor de MongoDB (`mongo-dsi`) en Docker.
+2. Activa `.venv` y abre automáticamente `http://127.0.0.1:8000/dashboard/` en el navegador.
+3. Inicia el servidor FastAPI con Uvicorn en `http://127.0.0.1:8000` (documentación API en `/docs`).
 
-### Usar el Arduino real
+> Si el Arduino no está conectado al iniciar el escáner, el sistema cambia automáticamente a transporte simulado (`MockSerialTransport`) sin bloquear la cámara ni el dashboard.
 
-1. Abrir `arduino/bioaccess_controller/bioaccess_controller.ino` en Arduino IDE y subirlo.
-2. Identificar el puerto (Herramientas → Puerto, p. ej. `COM4`).
-3. **Cerrar el Monitor Serial** del IDE (si no, el puerto queda ocupado).
-4. En `.env`: `SERIAL_MOCK=false` y `SERIAL_PORT=COM4`.
-5. `python -m src.main --simulate --no-db` → el LED debe pasar por azul, verde, rojo y rojo parpadeante.
+### 4) Pruebas unitarias y linter PEP-8
 
-### Protocolo serial (9600 baudios)
+```powershell
+.\.venv\Scripts\pytest.exe
+.\.venv\Scripts\flake8.exe src tests scripts/test_arduino.py
+```
 
-Trama ASCII: `<CMD>[:<mensaje ≤16 caracteres>]\n`
-
-| CMD | Estado | LED | LCD fila 1 |
-|---|---|---|---|
-| `I` | Espera / escaneando | Azul (respiración) | `BioAccess` |
-| `G` | Acceso permitido | Verde | `ACCESO PERMITIDO` |
-| `D` | Acceso denegado | Rojo | `ACCESO DENEGADO` |
-| `F` | Fraude detectado | Rojo parpadeante | `!! ALERTA !!` |
-| `P` | Ping | — | Responde `PONG` |
-
-Tras 3 s (`millis()`), el Arduino vuelve solo al estado `I`.
-
----
-
-## 5. Hoja de ruta
-
-- **Iteración 2:** MediaPipe Face Detection/Face Mesh/Hands, encoder de embeddings ligero,
-  normalización de iluminación (CLAHE) y alineación facial; carga de la galería desde MongoDB.
-- **Iteración 3:** dashboard (enrolamiento con captura por webcam + auditoría en tiempo real).
-- **Iteración 4:** Golden Dataset (5 integrantes + ataques) y calibración de umbrales
-  (latencia < 1 s, antispoofing > 70 %, minimizar falsos positivos).
-
-## 6. Convenciones
-
-- PEP-8 (líneas ≤ 79), type hints en todo el código y `flake8` limpio.
-- Dependencias pesadas (`cv2`, `mediapipe`, `serial`) se importan de forma diferida para que
-  las pruebas corran sin cámara ni hardware.
-- **Privacidad:** se guardan embeddings, nunca fotos crudas. Los datasets están en `.gitignore`.
+Las pruebas usan `MockSerialTransport` y `mongomock`, por lo que se ejecutan sin depender de cámara, puerto COM físico ni servidor MongoDB.

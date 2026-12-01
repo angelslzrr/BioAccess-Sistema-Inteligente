@@ -49,8 +49,7 @@ class ScannerService(metaclass=SingletonMeta):
     """Inicia/detiene el motor de acceso y expone el video anotado."""
 
     def __init__(self, settings: Settings) -> None:
-        # IoT simulado por ahora; el resto respeta el .env.
-        self._settings = settings.model_copy(update={"serial_mock": True})
+        self._settings = settings
         self._lifecycle = threading.Lock()
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -196,12 +195,17 @@ class ScannerService(metaclass=SingletonMeta):
         bus = None
         try:
             from src.core.engine import AccessEngine, open_camera
+            from src.core.subscribers import ArduinoObserver
+            from src.iot.serial_controller import SerialController
             from src.main import build_event_bus, build_pipeline
             from src.ui.preview import CameraPreview, StatusTracker
 
             settings = self._settings
             self._pipeline = build_pipeline(settings, use_db=True)
             bus = build_event_bus(settings, persist=True)
+            controller = SerialController(settings=settings)
+            controller.connect()
+            arduino_observer = ArduinoObserver(controller)
             registered_ids = self._load_session_registered_ids()
             self._engine = AccessEngine(
                 self._pipeline,
@@ -210,6 +214,7 @@ class ScannerService(metaclass=SingletonMeta):
                 granted_pause_seconds=settings.granted_pause_seconds,
                 session=self._session,
                 registered_user_ids=registered_ids,
+                on_ui_state_change=arduino_observer.on_ui_state_change,
             )
             hud = CameraPreview(
                 StatusTracker(
@@ -286,6 +291,14 @@ class ScannerService(metaclass=SingletonMeta):
             logger.exception("Error liberando MediaPipe.")
         if bus is not None:
             bus.shutdown()
+        try:
+            from src.iot.serial_controller import SerialController
+
+            controller = SerialController(settings=self._settings)
+            if controller.is_connected:
+                controller.show_waiting()
+        except Exception:  # noqa: BLE001
+            logger.exception("Error restableciendo estado del Arduino.")
         self._pipeline = None
         self._engine = None
         self._ready.set()  # desbloquea start() si fallo al arrancar

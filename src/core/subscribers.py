@@ -37,6 +37,20 @@ class ArduinoObserver(AccessEventObserver):
         else:
             self._controller.show_idle()
 
+    def on_ui_state_change(
+        self, ui_state: str, user_name: str | None = None
+    ) -> None:
+        """Sincroniza estados en vivo (espera, 3 dedos, duplicado)."""
+        if ui_state == "waiting":
+            self._controller.show_waiting()
+        elif ui_state == "three_fingers":
+            self._controller.show_three_fingers()
+        elif ui_state == "already_registered":
+            first_name = (user_name or "").split(" ")[0]
+            self._controller.show_already_registered(
+                first_name or "Registrado"
+            )
+
 
 class MongoAccessLogObserver(AccessEventObserver):
     """Persiste cada evento en ``access_logs`` sin bloquear la camara."""

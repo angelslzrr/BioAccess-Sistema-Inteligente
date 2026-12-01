@@ -71,7 +71,7 @@ class PySerialTransport(SerialTransport):
                 timeout=self._timeout,
                 write_timeout=self._timeout,
             )
-        except serial.SerialException as exc:
+        except (serial.SerialException, OSError) as exc:
             raise SerialTransportError(
                 f"No se pudo abrir {self._port}: {exc}"
             ) from exc

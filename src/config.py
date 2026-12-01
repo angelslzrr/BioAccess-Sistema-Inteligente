@@ -40,10 +40,10 @@ class Settings(BaseSettings):
     granted_pause_seconds: float = Field(default=4.5, ge=0.0)
 
     # --- IoT / Arduino ---
-    serial_port: str = "COM3"
+    serial_port: str = "COM8"
     serial_baudrate: int = 9600
     serial_timeout: float = 0.1
-    serial_mock: bool = True
+    serial_mock: bool = False
 
     # --- MongoDB ---
     mongo_uri: str = "mongodb://localhost:27017"
