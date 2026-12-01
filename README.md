@@ -12,7 +12,7 @@ Especificación del proyecto: [`docs/SPEC.md`](docs/SPEC.md).
 - **Prueba de vida en 2 pasos (`blink_then_fingers`):** Primero verifica parpadeo natural (*Eye Aspect Ratio* con MediaPipe Face Mesh). Si no se detecta a tiempo o hay ambigüedad, escala automáticamente a verificación adicional mediante el gesto de **3 dedos** (MediaPipe Hands).
 - **Sesiones de clase con deduplicación:** Soporte para sesiones universitarias (**Semana 1–16** + **Teoría / Práctica**), garantizando **registro único por estudiante** en cada sesión (si vuelve a pasar, se muestra como *Ya registrado* sin duplicar en MongoDB).
 - **Dashboard web institucional:** Servido por FastAPI en `/dashboard` con streaming de video en vivo (**MJPEG**), HUD interactivo, enrolamiento de estudiantes, filtro de auditoría por sesión y botón de paso rápido al siguiente estudiante.
-- **Integración IoT real + fallback automático:** Control físico de LED RGB y pantalla LCD 16x2 I2C vía USB Serial (`COM8`, `9600` baudios) con sincronización en vivo de todos los estados. Si el Arduino no está conectado o el puerto falla, registra un *warning* y cae automáticamente a modo simulado (`MockSerialTransport`) para que la cámara y el dashboard nunca se detengan.
+- **Integración IoT real + fallback automático:** Control físico de LED RGB, pantalla LCD 16x2 I2C y buzzer vía USB Serial (`COM8`, `9600` baudios) con sincronización en vivo de todos los estados. Si el Arduino no está conectado o el puerto falla, registra un *warning* y cae automáticamente a modo simulado (`MockSerialTransport`) para que la cámara y el dashboard nunca se detengan.
 
 ---
 
@@ -23,7 +23,7 @@ flowchart LR
     CAM["Cámara"] --> VP["VisionPipeline<br/>(Strategy)"]
     VP --> ENG["AccessEngine<br/>(Sesiones + HUD)"]
     ENG --> BUS["EventBus<br/>(Observer)"]
-    BUS -- SYNC --> ARD["ArduinoObserver"] --> SER["SerialController<br/>(Singleton)"] --> UNO["Arduino Uno<br/>LED RGB + LCD I2C"]
+    BUS -- SYNC --> ARD["ArduinoObserver"] --> SER["SerialController<br/>(Singleton)"] --> UNO["Arduino Uno<br/>LED RGB + LCD I2C + Buzzer"]
     BUS -- ASYNC --> MON["MongoAccessLogObserver"] --> DB["MongoConnection<br/>(Singleton)"]
     API["FastAPI + MJPEG"] --> ENG
     API --> DB
@@ -44,13 +44,13 @@ flowchart LR
 - **Backend y visión:** Python 3.10–3.12, OpenCV (`opencv-contrib-python` + SFace), MediaPipe, NumPy.
 - **API y dashboard:** FastAPI, Uvicorn, streaming MJPEG, HTML/CSS/JS institucional (`frontend/`).
 - **Base de datos:** MongoDB ejecutado en Docker (contenedor `mongo-dsi`) con `pymongo` (`mongomock` para pruebas).
-- **Hardware embebido:** Arduino Uno, `pyserial`, LED RGB cátodo común y LCD 16x2 I2C (`LiquidCrystal_I2C`).
+- **Hardware embebido:** Arduino Uno, `pyserial`, LED RGB cátodo común, LCD 16x2 I2C (`LiquidCrystal_I2C`) y buzzer.
 
 ### Estructura del proyecto
 
 ```text
 BioAccess - Sistema Inteligente/
-├── arduino/bioaccess_iot/          # Firmware Arduino Uno (LED RGB + LCD 16x2 I2C)
+├── arduino/bioaccess_iot/          # Firmware Arduino Uno (LED RGB + LCD 16x2 I2C + Buzzer)
 ├── docs/SPEC.md                    # Especificación funcional y técnica
 ├── frontend/                       # Dashboard web institucional (/dashboard)
 ├── scripts/
@@ -79,9 +79,11 @@ BioAccess - Sistema Inteligente/
 | Componente | Pin del módulo | Pin Arduino Uno | Notas |
 |---|---|---|---|
 | **LED RGB (cátodo común)** | Cátodo común (`-`) | `GND` | Usar resistencias de 220 Ω en R, G y B (`HIGH` enciende, `LOW` apaga). |
-| **LED RGB** | Rojo (`R`) | `Pin 9` (PWM) | Canal rojo. |
-| **LED RGB** | Verde (`G`) | `Pin 10` (PWM) | Canal verde. |
-| **LED RGB** | Azul (`B`) | `Pin 11` (PWM) | Canal azul. |
+| **LED RGB** | Rojo (`R`) | `Pin 9` | Canal rojo (control digital `digitalWrite`). |
+| **LED RGB** | Verde (`G`) | `Pin 10` | Canal verde (control digital `digitalWrite`). |
+| **LED RGB** | Azul (`B`) | `Pin 11` | Canal azul (control digital `digitalWrite` para evitar conflicto de Timer2 con `tone()`). |
+| **Buzzer** | Señal (`+`) | `Pin 8` | Pasivo por defecto (`BUZZER_ACTIVE = false`); cambiar a `true` en el sketch si es activo. |
+| **Buzzer** | Tierra (`-`) | `GND` | Tierra común. |
 | **LCD 16x2 I2C** | `VCC` | `5V` | Alimentación del módulo PCF8574. |
 | **LCD 16x2 I2C** | `GND` | `GND` | Tierra común. |
 | **LCD 16x2 I2C** | `SDA` | `A4` | Datos I2C. |
@@ -91,15 +93,15 @@ BioAccess - Sistema Inteligente/
 
 Trama ASCII normalizada (sin tildes ni `ñ`) terminada en `\n`: `TIPO:MENSAJE`.
 
-| Comando | Estado | Color LED RGB | LCD Línea 1 | LCD Línea 2 |
-|---|---|---|---|---|
-| `W:` | Espera / listo | Azul suave fijo | `BioAccess Listo` | `Mire la camara` |
-| `3:` | Verificación adicional | Amarillo (Rojo + Verde) | `Verificacion` | `Muestre 3 dedos` |
-| `G:<Nombre>` | Acceso concedido | Verde | `Bienvenido` | `<Nombre>` (máx. 16 chars) |
-| `A:<Nombre>` | Ya registrado en sesión | Celeste (Verde + Azul) | `Ya registrado` | `<Nombre>` (máx. 16 chars) |
-| `D:<Motivo>` | Acceso denegado | Rojo fijo | `Acceso denegado` | `No registrado` |
-| `F:<Motivo>` | Falló prueba de vida / spoof | Rojo parpadeando 3x y fijo | `No verificado` | `Acuda al docente` |
-| `P` | Healthcheck (*ping*) | *(sin cambio)* | *(sin cambio)* | Responde `PONG` |
+| Comando | Estado | Color LED RGB | Sonido (Buzzer Pin 8) | LCD Línea 1 | LCD Línea 2 |
+|---|---|---|---|---|---|
+| `W:` | Espera / listo | Azul fijo | Silencio | `BioAccess Listo` | `Mire la camara` |
+| `3:` | Verificación adicional | Amarillo (Rojo + Verde) | 1 pitido breve (120 ms, 1000 Hz) | `Verificacion` | `Muestre 3 dedos` |
+| `G:<Nombre>` | Acceso concedido | Verde | 2 pitidos ascendentes (100 ms @ 1200 Hz + 140 ms @ 1800 Hz) | `Bienvenido` | `<Nombre>` (máx. 16 chars) |
+| `A:<Nombre>` | Ya registrado en sesión | Celeste (Verde + Azul) | 1 pitido corto informativo (120 ms, 1400 Hz) | `Ya registrado` | `<Nombre>` (máx. 16 chars) |
+| `D:<Motivo>` | Acceso denegado | Rojo fijo | 1 pitido grave largo (350 ms, 400 Hz) | `Acceso denegado` | `No registrado` |
+| `F:<Motivo>` | Falló prueba de vida / spoof | Rojo parpadeando 3x y fijo | 3 pitidos rápidos de alerta (150 ms @ 350 Hz, sincronizados con el LED) | `No verificado` | `Acuda al docente` |
+| `P` | Healthcheck (*ping*) | *(sin cambio)* | *(sin cambio)* | *(sin cambio)* | Responde `PONG` |
 
 ---
 
